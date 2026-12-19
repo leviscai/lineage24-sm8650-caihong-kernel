@@ -155,7 +155,7 @@ if [ "$LTO_MODE" = "thin" ]; then
 #!/usr/bin/env bash
 exec "${TOOLCHAIN_DIR}/bin/ld.lld" "\$@" \\
   --thinlto-cache-dir="${THINLTO_CACHE_DIR}" \\
-  --thinlto-cache-policy="cache_size_bytes=2g:prune_after=7d" \\
+  --thinlto-cache-policy="cache_size_bytes=2g:prune_after=168h" \\
   --thinlto-jobs="\$(nproc)"
 EOF
   chmod +x "$LD_WRAPPER"
