@@ -1,63 +1,39 @@
-# LineageOS 24+ SM8650 (OnePlus Pad 2 / `caihong`) — Official KernelSU + Droidspaces
+# LineageOS 24+ SM8650 (OnePlus Pad 2 / `caihong`) — KernelSU + Droidspaces
 
-Minimalistic repository to build a stable GKI 6.1 kernel from **LineageOS 24+** (`LineageOS/android_kernel_oneplus_sm8650`) for **OnePlus Pad 2 (`caihong` / `oplus` `sm8650`)** with **Official KernelSU (`tiann/KernelSU`)** and **Droidspaces**.
+Современный минималистичный репозиторий для быстрой и стабильной сборки GKI 6.1 ядра **LineageOS 24+** (`LineageOS/android_kernel_oneplus_sm8650`) под **OnePlus Pad 2 (`caihong` / `oplus` `sm8650`)**.
 
-Structured after **WildKernels/OnePlus_KernelSU_SUSFS** (clean `AnyKernel3 gki-2.0` packaging, strict kABI preservation) and **Numbersf/Action-Build** (fast `make` + `LLVM=1` + `ccache` build without slow `repo sync`).
-
-## Repository Layout
+## Структура проекта
 
 ```text
 .
-├── .github/workflows/build.yml   # GitHub Actions (workflow_dispatch + ccache + Release)
-├── anykernel3/anykernel.sh       # Minimal GKI 2.0 AnyKernel3 script for caihong
-├── config/droidspaces.conf       # All GKI 6.1 ABI-safe Droidspaces options
+├── .github/workflows/
+│   ├── build.yml                 # Основная сборка (ccache + ThinLTO cache + Step Summary + Release)
+│   └── cleanup-cache.yml         # Очистка кешей ccache / ThinLTO в 1 клик
+├── anykernel3/anykernel.sh       # Минимальный GKI 2.0 AnyKernel3 скрипт для caihong
+├── config/
+│   ├── droidspaces.conf          # Все ABI-безопасные опции Droidspaces для GKI 6.1
+│   └── extras.conf               # Чистые kABI-безопасные опции (сеть, ФС, UASP, UHID/MGLRU, периферия)
 └── scripts/
-    ├── setup_toolchain.sh        # Downloads & caches official AOSP Clang (LLVM)
-    ├── apply_droidspaces.sh      # Applies Droidspaces kABI patch + in-place gki_defconfig edits
-    ├── setup_ksu.sh              # Integrates official tiann/KernelSU + cleans protected exports
-    ├── build.sh                  # Unified fast-build script (CI & local Linux)
-    └── pack_anykernel.sh         # Builds flashable AnyKernel3 .zip + .sha256
+    ├── setup_toolchain.sh        # Загрузка и кеширование официального AOSP Clang (LLVM)
+    ├── apply_droidspaces.sh      # Патч kABI padding + правка gki_defconfig на месте
+    ├── apply_extras.sh           # Применение extras.conf + опциональный NTSync (root-only)
+    ├── setup_ksu.sh              # Интеграция официального tiann/KernelSU
+    ├── build.sh                  # Быстрая сборка с ccache, ThinLTO cache и fail-fast проверкой
+    └── pack_anykernel.sh         # Упаковка AnyKernel3 .zip + .sha256
 ```
 
-## Droidspaces v7.6.0 Requirements Coverage
+## Что включено
 
-On stock LineageOS 24 (`caihong`), `droidspaces check` reports missing items — here is how this build resolves them:
+- **LineageOS 24+ (`lineage-24.0`)**: `android_kernel_oneplus_sm8650` + `sm8650-modules`, штатная цепочка `gki_defconfig` + `vendor/pineapple_GKI.config` + `vendor/oplus/pineapple_GKI.config`.
+- **Официальный KernelSU (`tiann/KernelSU`)**: встроенный режим (`CONFIG_KSU=y` + kprobes) и удаление `android/abi_gki_protected_exports_*`.
+- **Droidspaces (все ABI-безопасные опции GKI 6.1)**: `PID_NS`, `IPC_NS`, `SYSVIPC`, `POSIX_MQUEUE`, `DEVTMPFS`, `USER_NS` (включая owner-mapped bind mounts и unprivileged sandboxing), `MACVLAN`, `IPv6 NAT`, UFW/Fail2Ban + `IP_SET`, `TMPFS_XATTR`/`POSIX_ACL` + обязательный kABI-патч (`001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch`). `CONFIG_CFS_BANDWIDTH` и `CONFIG_CGROUP_PIDS` намеренно выключены и защищены fail-fast проверкой.
+- **NTSync (только root)**: бэкпорт `/dev/ntsync` из `WildKernels/kernel_patches` (переключатель `enable_ntsync` в Actions).
+- **Сеть**: `TCP BBRv1` + `FQ` по умолчанию, `CAKE` / `PIE` qdisc, `TTL` / `HL` Target, встроенный `WireGuard`.
+- **Файловые системы и накопители**: `NTFS3` (LZX/XPRESS), `Btrfs`, `exFAT`, `SquashFS` (LZ4 + ZSTD для AppImage), сетевые `CIFS/SMB3` и `NFSv4`, `UASP` (`CONFIG_USB_UAS`) для быстрых USB-C SSD.
+- **Ввод, память и периферия**: `UHID` + `UINPUT` (Sunshine/Moonlight, Wayland/Droidspaces), `MGLRU` (`CONFIG_LRU_GEN`), USB-Ethernet (`r8152`, `ax88179_178a`, `cdc_ether`, `rndis_host`), USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `cdc_acm`) и геймпады (`xpad`, DualSense/Sony, Xbox, Nintendo).
 
-- **`[MUST HAVE]` PID namespace** → `CONFIG_PID_NS=y` (+ `CONFIG_SYSVIPC=y`, `CONFIG_POSIX_MQUEUE=y`, `CONFIG_IPC_NS=y` protected by the mandatory kABI padding patch `001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch`)
-- **`[RECOMMENDED]` devtmpfs support** → `CONFIG_DEVTMPFS=y`
-- **`[RECOMMENDED]` Owner-mapped bind mounts** → unlocked via `CONFIG_USER_NS=y` (GKI 6.1 already has idmapped mounts; user namespaces enable `:owner` bind mounts in unprivileged containers)
-- **`[OPTIONAL]` Sandboxing (user namespaces)** → `CONFIG_USER_NS=y`
-- **`[OPTIONAL]` Macvlan support** → `CONFIG_MACVLAN=y`
-- **`[OPTIONAL]` IPv6 NAT support** → `CONFIG_IP6_NF_NAT=y`, `CONFIG_IP6_NF_TARGET_MASQUERADE=y`
-- **Bonus GKI-safe options included**: `CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y`, UFW/Fail2Ban netfilter & `IP_SET`, `CONFIG_TMPFS_POSIX_ACL=y`, `CONFIG_TMPFS_XATTR=y`.
-- **Intentionally left OFF on GKI**: `CONFIG_CFS_BANDWIDTH` (CPU limit) and `CONFIG_CGROUP_PIDS` (process limit). Per Droidspaces docs, enabling either shifts core scheduler/cgroup structs (~4000 symbol CRCs) and bootloops GKI devices unless every `vendor_boot`/`vendor_dlkm`/`system_dlkm` module is rebuilt and flashed together.
+## Ускорение сборки на GitHub Actions
 
-## Quick Start (GitHub Actions)
-
-1. Unzip and push the repository contents to GitHub.
-2. Open **Actions** → **Build LineageOS 24+ SM8650 (caihong) Kernel** → **Run workflow**.
-3. Keep defaults (`lineage-24.0`, `tiann/KernelSU` `main`, `thin` LTO) and start the run.
-4. Download `AnyKernel3-caihong-lineage-24.0-...-KernelSU-Droidspaces-...zip` from **Releases** or **Artifacts**.
-
-## Local Build (Ubuntu / Debian)
-
-```bash
-sudo apt-get install -y bc bison build-essential ccache cpio curl flex git \
-  libelf-dev libssl-dev lz4 python3 tar unzip xz-utils zip zstd
-
-chmod +x scripts/*.sh
-LINEAGE_BRANCH=lineage-24.0 KSU_REF=main ./scripts/build.sh
-./scripts/pack_anykernel.sh
-```
-
-## Flashing & Verification
-
-1. **Back up `boot` first**:
-   ```bash
-   dd if=/dev/block/by-name/boot_$(getprop ro.boot.slot_suffix) of=/sdcard/boot_backup.img
-   ```
-2. Flash `AnyKernel3-caihong-*.zip` via **Kernel Flasher** / **Horizon Kernel Flasher** or custom recovery.
-3. Reboot and verify:
-   - **KernelSU Manager** shows **Working**.
-   - **Droidspaces** → **Settings → Requirements → Check Requirements** passes all `[MUST HAVE]` and `[RECOMMENDED]` checks plus all ABI-safe `[OPTIONAL]` checks.
-4. If the device bootloops due to a kABI padding slot conflict, restore `boot_backup.img` and rebuild with an alternative `kabi_patch` slot (`_1_2_3` or `_3_4_5`).
+- **Рекомендуется сделать репозиторий `Public`**: на бесплатном тарифе GitHub публичные репозитории получают раннер **4 vCPU / 16 ГБ ОЗУ** и безлимитные минуты (приватные — только 2 vCPU / 7 ГБ ОЗУ).
+- **Кеширование**: кешируются AOSP Clang, `ccache` (с правильным `sloppiness` и фиксированным `KBUILD_BUILD_TIMESTAMP`) и `ThinLTO cache` (`ld.lld --thinlto-cache-dir`). Повторные сборки на 4 ядрах занимают ~8–15 минут.
+- **Сброс кеша**: используйте workflow **Cleanup Build Caches** в 1 клик при крупных обновлениях ветки LineageOS.

@@ -1,0 +1,45 @@
+name: Cleanup Build Caches
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "Which caches to delete"
+        type: choice
+        required: true
+        default: "ccache-and-thinlto"
+        options:
+          - "ccache-and-thinlto"
+          - "all"
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    name: Cleanup Actions Caches
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Delete selected GitHub Actions caches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SCOPE: ${{ inputs.scope }}
+        run: |
+          echo "Listing caches for $REPO (scope: $SCOPE)..."
+          IDS="$(gh cache list --repo "$REPO" --limit 100 --json id,key -q '.[] | "\(.id) \(.key)"')"
+          if [ -z "$IDS" ]; then
+            echo "No caches found."
+            exit 0
+          fi
+
+          while read -r id key; do
+            [ -z "$id" ] && continue
+            if [ "$SCOPE" = "all" ] || [[ "$key" == ccache-* ]] || [[ "$key" == thinlto-* ]]; then
+              echo "Deleting cache #$id ($key)..."
+              gh cache delete "$id" --repo "$REPO" || true
+            else
+              echo "Keeping cache #$id ($key)"
+            fi
+          done <<< "$IDS"
+          echo "Cache cleanup complete."

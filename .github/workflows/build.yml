@@ -27,19 +27,34 @@ on:
           - "001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch"
           - "001.GKI-below-6.12-fix_sysvipc_kabi_1_2_3.patch"
           - "001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch"
+      enable_ntsync:
+        description: "Enable NTSync backport (root-only /dev/ntsync)"
+        type: boolean
+        required: false
+        default: true
       lto_mode:
-        description: "LTO mode (thin = GKI standard, none = faster build)"
+        description: "LTO mode (thin = fast + cache, full = max opt, none = quickest test)"
         type: choice
         required: true
         default: "thin"
         options:
           - "thin"
+          - "full"
           - "none"
+      enable_o3:
+        description: "Compile kernel with Clang -O3 optimization (kABI-safe)"
+        type: boolean
+        required: false
+        default: true
       create_release:
         description: "Publish AnyKernel3 zip to GitHub Releases"
         type: boolean
         required: false
         default: true
+
+concurrency:
+  group: build-${{ inputs.lineage_branch }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -54,10 +69,13 @@ jobs:
       CUSTOM_REF: ${{ inputs.custom_ref }}
       KSU_REF: ${{ inputs.ksu_ref }}
       KABI_PATCH: ${{ inputs.kabi_patch }}
+      ENABLE_NTSYNC: ${{ inputs.enable_ntsync }}
       LTO_MODE: ${{ inputs.lto_mode }}
+      ENABLE_O3: ${{ inputs.enable_o3 }}
       USE_CCACHE: "1"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: "4G"
+      THINLTO_CACHE_DIR: ${{ github.workspace }}/.thinlto-cache
 
     steps:
       - name: Checkout repository
@@ -66,14 +84,16 @@ jobs:
       - name: Free disk space on runner
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h
+          echo "Runner CPU cores: $(nproc) | RAM: $(free -h | awk '/^Mem:/ {print $2}')"
+          df -h /
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio curl flex git \
+            bc bison build-essential ccache cpio curl dwarves flex git \
             libelf-dev libssl-dev lz4 python3 tar unzip xz-utils zip zstd
+          pahole --version
 
       - name: Restore AOSP Clang toolchain cache
         uses: actions/cache@v4
@@ -90,13 +110,24 @@ jobs:
             ccache-sm8650-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-
             ccache-sm8650-${{ inputs.lineage_branch }}-
 
+      - name: Restore ThinLTO cache
+        if: ${{ inputs.lto_mode == 'thin' }}
+        uses: actions/cache@v4
+        with:
+          path: .thinlto-cache
+          key: thinlto-sm8650-${{ inputs.lineage_branch }}-${{ github.run_id }}
+          restore-keys: |
+            thinlto-sm8650-${{ inputs.lineage_branch }}-
+
       - name: Show selected build configuration
         run: |
           echo "Device:         OnePlus Pad 2 (caihong / sm8650 oplus)"
           echo "LineageOS:      ${LINEAGE_BRANCH} (ref: ${CUSTOM_REF:-HEAD})"
           echo "KernelSU:       Official tiann/KernelSU (ref: ${KSU_REF})"
           echo "Droidspaces:    All GKI 6.1 ABI-safe options + ${KABI_PATCH}"
-          echo "LTO mode:       ${LTO_MODE}"
+          echo "NTSync:         ${ENABLE_NTSYNC} (root-only /dev/ntsync)"
+          echo "Extras:         BBRv1+FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, Kyber/BFQ, NTFS3/Btrfs/exFAT/SquashFS, CIFS/NFSv4, UASP, UHID/UINPUT, MGLRU, THP(madvise), DAMON, USB-Eth/Serial/Gamepads"
+          echo "LTO mode:       ${LTO_MODE} | -O3: ${ENABLE_O3}"
 
       - name: Build kernel Image
         run: |
@@ -113,7 +144,29 @@ jobs:
           echo "kernel_release=${KERNEL_RELEASE}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
           echo "zip_path=${ZIP_PATH}" >> "$GITHUB_OUTPUT"
+          echo "build_elapsed=${BUILD_ELAPSED}" >> "$GITHUB_OUTPUT"
+          echo "ccache_summary=${CCACHE_SUMMARY}" >> "$GITHUB_OUTPUT"
           echo "sha256=$(awk '{print $1}' "${ZIP_PATH}.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Write GitHub Step Summary
+        if: always()
+        run: |
+          {
+            echo "## LineageOS 24+ SM8650 (\`caihong\`) Build Summary"
+            echo ""
+            echo "- **Kernel Release:** \`${{ steps.meta.outputs.kernel_release || 'failed' }}\`"
+            echo "- **Build Time:** \`${{ steps.meta.outputs.build_elapsed || 'n/a' }}\`"
+            echo "- **LTO Mode:** \`${{ inputs.lto_mode }}\` | **-O3:** \`${{ inputs.enable_o3 }}\`"
+            echo "- **ccache:** \`${{ steps.meta.outputs.ccache_summary || 'n/a' }}\`"
+            echo "- **AnyKernel3 ZIP:** \`${{ steps.meta.outputs.zip_name || 'n/a' }}\`"
+            echo "- **SHA256:** \`${{ steps.meta.outputs.sha256 || 'n/a' }}\`"
+            echo ""
+            if [ -f work/config_summary.md ]; then
+              echo "### Verified Kernel Config Flags"
+              echo ""
+              cat work/config_summary.md
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload AnyKernel3 artifact
         uses: actions/upload-artifact@v4
@@ -136,7 +189,9 @@ jobs:
             - **LineageOS Branch:** `${{ inputs.lineage_branch }}`
             - **KernelSU:** Official `tiann/KernelSU` (`${{ inputs.ksu_ref }}`)
             - **Droidspaces:** All GKI 6.1 ABI-safe options + kABI patch (`${{ inputs.kabi_patch }}`)
-            - **LTO:** `${{ inputs.lto_mode }}`
+            - **NTSync (root-only):** `${{ inputs.enable_ntsync }}`
+            - **Extras (kABI-safe):** BBRv1 + FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL Target, WireGuard, Kyber/BFQ, NTFS3/Btrfs/exFAT/SquashFS (ZSTD/LZ4), CIFS/NFSv4, UASP, UHID/UINPUT, MGLRU, THP (madvise), DAMON, USB-Ethernet/Serial & Gamepads
+            - **LTO:** `${{ inputs.lto_mode }}` | **-O3:** `${{ inputs.enable_o3 }}` | **Build Time:** `${{ steps.meta.outputs.build_elapsed }}`
             - **SHA256:** `${{ steps.meta.outputs.sha256 }}`
 
             > Flash via **Kernel Flasher / Horizon Kernel Flasher** or recovery over LineageOS 24+. Always back up your current `boot` partition first.

@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Unified Fast-Build Script for LineageOS 24+ SM8650 (OnePlus Pad 2 / caihong)
-# Builds GKI 6.1 kernel Image with Official KernelSU + Droidspaces (kABI-safe).
-# Works both in GitHub Actions and locally on Linux.
+# Modern Fast-Build Script for LineageOS 24+ SM8650 (OnePlus Pad 2 / caihong)
+# Features:
+#   - Tuned ccache + ld.lld ThinLTO cache for fast repeat builds
+#   - Optional -O3 optimization + ThinLTO / Full LTO / No-LTO modes
+#   - Fail-fast pahole (BTF), .config & kABI guard before compilation starts
+#   - Official KernelSU (tiann/KernelSU) + Droidspaces + Extras + NTSync
 # ==============================================================================
 set -euo pipefail
+
+BUILD_START_TS="$(date +%s)"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -14,11 +19,14 @@ LINEAGE_BRANCH="${LINEAGE_BRANCH:-lineage-24.0}"
 CUSTOM_REF="${CUSTOM_REF:-}"
 KSU_REF="${KSU_REF:-main}"
 KABI_PATCH="${KABI_PATCH:-001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch}"
-LTO_MODE="${LTO_MODE:-thin}"            # thin | none
+ENABLE_NTSYNC="${ENABLE_NTSYNC:-1}"
+LTO_MODE="${LTO_MODE:-thin}"            # thin | full | none
+ENABLE_O3="${ENABLE_O3:-1}"             # 1/true = -O3, 0/false = stock -O2
 USE_CCACHE="${USE_CCACHE:-1}"
 
 WORK_DIR="${WORK_DIR:-$REPO_ROOT/work}"
 TOOLCHAIN_DIR="${TOOLCHAIN_DIR:-$WORK_DIR/toolchain}"
+THINLTO_CACHE_DIR="${THINLTO_CACHE_DIR:-$REPO_ROOT/.thinlto-cache}"
 KERNEL_DIR="$WORK_DIR/sm8650"
 MODULES_DIR="$WORK_DIR/sm8650-modules"
 OUT_DIR="$KERNEL_DIR/out"
@@ -32,7 +40,7 @@ mkdir -p "$WORK_DIR"
 "$SCRIPT_DIR/setup_toolchain.sh" "$TOOLCHAIN_DIR"
 export PATH="$TOOLCHAIN_DIR/bin:$PATH"
 
-# 2. Clone LineageOS 24+ kernel & companion modules repo (required for Kconfig symlinks)
+# 2. Clone LineageOS 24+ kernel & companion modules repo (shallow single-branch)
 clone_or_update() {
   local repo="$1"
   local dest="$2"
@@ -46,17 +54,16 @@ clone_or_update() {
 
   if [ -n "$ref" ]; then
     echo "[source] Cloning $repo (custom ref: $ref)..."
-    git clone --depth=1 --branch "$branch" "$repo" "$dest" || git clone --depth=1 "$repo" "$dest"
+    git clone --depth=1 --single-branch --branch "$branch" "$repo" "$dest" || git clone --depth=1 "$repo" "$dest"
     git -C "$dest" fetch --depth=1 origin "$ref"
     git -C "$dest" checkout FETCH_HEAD
   else
     echo "[source] Cloning $repo (branch: $branch)..."
-    git clone --depth=1 --branch "$branch" "$repo" "$dest"
+    git clone --depth=1 --single-branch --branch "$branch" "$repo" "$dest"
   fi
 }
 
 clone_or_update "$KERNEL_REPO" "$KERNEL_DIR" "$LINEAGE_BRANCH" "$CUSTOM_REF"
-# Companion sm8650-modules must live beside sm8650 so relative Kconfig symlinks resolve
 clone_or_update "$MODULES_REPO" "$MODULES_DIR" "$LINEAGE_BRANCH" ""
 
 # 3. Clean kernel version string (remove -dirty & disable LOCALVERSION_AUTO)
@@ -71,12 +78,15 @@ fi
 # 4. Apply Droidspaces kABI patch + all ABI-safe GKI options
 KABI_PATCH="$KABI_PATCH" "$SCRIPT_DIR/apply_droidspaces.sh" "$KERNEL_DIR" "$REPO_ROOT/config/droidspaces.conf"
 
-# 5. Integrate Official KernelSU (tiann/KernelSU)
+# 5. Apply agreed kABI-safe extras + optional NTSync (root-only)
+ENABLE_NTSYNC="$ENABLE_NTSYNC" "$SCRIPT_DIR/apply_extras.sh" "$KERNEL_DIR" "$REPO_ROOT/config/extras.conf"
+
+# 6. Integrate Official KernelSU (tiann/KernelSU)
 KSU_REF="$KSU_REF" "$SCRIPT_DIR/setup_ksu.sh" "$KERNEL_DIR"
 
-# 6. Configure LTO mode in gki_defconfig
+# 7. Configure LTO mode in gki_defconfig
 if [ "$LTO_MODE" = "none" ]; then
-  echo "[build] Configuring LTO=none for faster build..."
+  echo "[build] Configuring LTO=none for faster test build..."
   sed -i -E 's/^CONFIG_LTO_CLANG_THIN=y$/# CONFIG_LTO_CLANG_THIN is not set/' "$DEFCONFIG"
   sed -i -E 's/^CONFIG_LTO_CLANG_FULL=y$/# CONFIG_LTO_CLANG_FULL is not set/' "$DEFCONFIG"
   if grep -qE "^(# )?CONFIG_LTO_NONE" "$DEFCONFIG"; then
@@ -84,8 +94,17 @@ if [ "$LTO_MODE" = "none" ]; then
   else
     echo "CONFIG_LTO_NONE=y" >> "$DEFCONFIG"
   fi
+elif [ "$LTO_MODE" = "full" ]; then
+  echo "[build] Configuring LTO=full (maximum optimization, slower link)..."
+  sed -i -E 's/^CONFIG_LTO_CLANG_THIN=y$/# CONFIG_LTO_CLANG_THIN is not set/' "$DEFCONFIG"
+  sed -i -E 's/^CONFIG_LTO_NONE=y$/# CONFIG_LTO_NONE is not set/' "$DEFCONFIG"
+  if grep -qE "^(# )?CONFIG_LTO_CLANG_FULL" "$DEFCONFIG"; then
+    sed -i -E 's|^(# )?CONFIG_LTO_CLANG_FULL.*|CONFIG_LTO_CLANG_FULL=y|' "$DEFCONFIG"
+  else
+    echo "CONFIG_LTO_CLANG_FULL=y" >> "$DEFCONFIG"
+  fi
 else
-  echo "[build] Configuring LTO=thin (GKI standard)..."
+  echo "[build] Configuring LTO=thin (GKI standard) with ThinLTO cache..."
   sed -i -E 's/^CONFIG_LTO_CLANG_FULL=y$/# CONFIG_LTO_CLANG_FULL is not set/' "$DEFCONFIG"
   sed -i -E 's/^CONFIG_LTO_NONE=y$/# CONFIG_LTO_NONE is not set/' "$DEFCONFIG"
   if grep -qE "^(# )?CONFIG_LTO_CLANG_THIN" "$DEFCONFIG"; then
@@ -95,7 +114,18 @@ else
   fi
 fi
 
-# 7. Prepare make flags
+# 8. Optimize build environment (reproducible timestamp for ccache + optional -O3)
+export KBUILD_BUILD_TIMESTAMP
+KBUILD_BUILD_TIMESTAMP="$(git -C "$KERNEL_DIR" log -1 --format=%cd --date=format-local:'%a %b %d %T %z %Y')"
+
+if [ "$ENABLE_O3" = "1" ] || [ "$ENABLE_O3" = "true" ]; then
+  echo "[build] Compiler optimization: -O3 (via KCFLAGS)"
+  export KCFLAGS="-O3 -w"
+else
+  echo "[build] Compiler optimization: stock -O2"
+  export KCFLAGS="-w"
+fi
+
 MAKE_ARGS=(
   -C "$KERNEL_DIR"
   O="$OUT_DIR"
@@ -106,9 +136,30 @@ MAKE_ARGS=(
   DEPMOD=depmod
 )
 
+# Tuned ccache settings for maximum hit rate across GitHub Actions runs
 if [ "$USE_CCACHE" = "1" ] && command -v ccache >/dev/null 2>&1; then
+  export CCACHE_BASEDIR="$WORK_DIR"
+  export CCACHE_NOHASHDIR=1
+  export CCACHE_COMPILERCHECK=content
+  export CCACHE_COMPRESS=1
+  export CCACHE_SLOPPINESS="pch_defines,time_macros,file_macro,include_file_mtime,include_file_ctime"
   MAKE_ARGS+=(CC="ccache clang")
   ccache -z || true
+fi
+
+# ThinLTO linker cache wrapper (accelerates vmlinux link on repeat builds)
+if [ "$LTO_MODE" = "thin" ]; then
+  mkdir -p "$THINLTO_CACHE_DIR"
+  LD_WRAPPER="$WORK_DIR/ld-thinlto-wrapper.sh"
+  cat > "$LD_WRAPPER" <<EOF
+#!/usr/bin/env bash
+exec "${TOOLCHAIN_DIR}/bin/ld.lld" "\$@" \\
+  --thinlto-cache-dir="${THINLTO_CACHE_DIR}" \\
+  --thinlto-cache-policy="cache_size_bytes=2g:prune_after=7d" \\
+  --thinlto-jobs="\$(nproc)"
+EOF
+  chmod +x "$LD_WRAPPER"
+  MAKE_ARGS+=(LD="$LD_WRAPPER")
 fi
 
 # Build exact LineageOS SM8650 Oplus defconfig target list
@@ -123,29 +174,87 @@ fi
 echo "[build] Generating .config from: ${DEFCONFIG_TARGETS[*]}"
 make "${MAKE_ARGS[@]}" "${DEFCONFIG_TARGETS[@]}"
 
-# 8. Verify critical Droidspaces & KernelSU options landed in out/.config
-echo "[build] Verifying Droidspaces & KernelSU config flags in out/.config:"
-for flag in CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE CONFIG_IPC_NS CONFIG_PID_NS \
-            CONFIG_DEVTMPFS CONFIG_USER_NS CONFIG_NETFILTER_XT_MATCH_ADDRTYPE \
-            CONFIG_IP6_NF_NAT CONFIG_IP6_NF_TARGET_MASQUERADE CONFIG_MACVLAN \
-            CONFIG_IP_SET CONFIG_TMPFS_XATTR CONFIG_KSU; do
-  grep -E "^(# )?${flag}(=.*| is not set)$" "$OUT_DIR/.config" || echo "  [missing] $flag"
-done
+# 9. Fail-fast host tool (pahole), config & kABI verification BEFORE compilation
+echo "[build] Running fail-fast pahole, config & kABI verification..."
 
-# Sanity check: ensure kABI-breaking cgroup/cfs flags remain disabled
-for bad_flag in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS; do
-  if grep -qE "^${bad_flag}=y$" "$OUT_DIR/.config"; then
-    echo "[build] WARNING: $bad_flag=y detected! This breaks GKI kABI unless vendor modules are rebuilt." >&2
+if grep -qE "^CONFIG_DEBUG_INFO_BTF=y$" "$OUT_DIR/.config"; then
+  if ! command -v pahole >/dev/null 2>&1; then
+    echo "[build] ERROR: CONFIG_DEBUG_INFO_BTF=y requires 'pahole' (install package: dwarves)." >&2
+    exit 1
+  fi
+  echo "  [OK] pahole available: $(pahole --version 2>/dev/null || echo 'installed')"
+fi
+
+SUMMARY_MD="$WORK_DIR/config_summary.md"
+{
+  echo "| Option | Status |"
+  echo "| --- | --- |"
+} > "$SUMMARY_MD"
+
+MISSING_REQUIRED=0
+REQUIRED_FLAGS=(
+  CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE CONFIG_IPC_NS CONFIG_PID_NS
+  CONFIG_DEVTMPFS CONFIG_USER_NS CONFIG_NETFILTER_XT_MATCH_ADDRTYPE
+  CONFIG_IP6_NF_NAT CONFIG_IP6_NF_TARGET_MASQUERADE CONFIG_MACVLAN
+  CONFIG_KSU
+)
+
+if [ "$ENABLE_NTSYNC" = "1" ] || [ "$ENABLE_NTSYNC" = "true" ]; then
+  REQUIRED_FLAGS+=(CONFIG_NTSYNC)
+fi
+
+EXTRA_FLAGS=(
+  CONFIG_TCP_CONG_BBR CONFIG_TCP_CONG_WESTWOOD CONFIG_NET_SCH_FQ CONFIG_NET_SCH_FQ_CODEL
+  CONFIG_NET_SCH_CAKE CONFIG_IP_NF_TARGET_TTL CONFIG_WIREGUARD
+  CONFIG_MQ_IOSCHED_KYBER CONFIG_IOSCHED_BFQ CONFIG_USB_UAS
+  CONFIG_NTFS3_FS CONFIG_BTRFS_FS CONFIG_EXFAT_FS CONFIG_SQUASHFS
+  CONFIG_CIFS CONFIG_NFS_V4 CONFIG_UHID CONFIG_INPUT_UINPUT
+  CONFIG_LRU_GEN CONFIG_TRANSPARENT_HUGEPAGE CONFIG_DAMON_RECLAIM
+)
+
+for flag in "${REQUIRED_FLAGS[@]}"; do
+  if grep -qE "^${flag}=y$" "$OUT_DIR/.config"; then
+    echo "  [OK] $flag=y"
+    echo "| \`${flag}\` | ✅ enabled |" >> "$SUMMARY_MD"
+  else
+    echo "  [FAIL] Required option missing: $flag" >&2
+    echo "| \`${flag}\` | ❌ MISSING |" >> "$SUMMARY_MD"
+    MISSING_REQUIRED=1
   fi
 done
 
-# 9. Compile kernel Image
+for flag in "${EXTRA_FLAGS[@]}"; do
+  if grep -qE "^${flag}=y$" "$OUT_DIR/.config"; then
+    echo "  [OK] $flag=y"
+    echo "| \`${flag}\` | ✅ enabled |" >> "$SUMMARY_MD"
+  else
+    echo "  [WARN] Optional extra not set: $flag"
+    echo "| \`${flag}\` | ⚠️ not set |" >> "$SUMMARY_MD"
+  fi
+done
+
+# Hard kABI safety guard: abort immediately if kABI-breaking options turned on
+for bad_flag in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS; do
+  if grep -qE "^${bad_flag}=y$" "$OUT_DIR/.config"; then
+    echo "[build] ERROR: $bad_flag=y detected! Aborting to prevent GKI kABI bootloop." >&2
+    exit 1
+  fi
+done
+
+if [ "$MISSING_REQUIRED" -ne 0 ]; then
+  echo "[build] ERROR: One or more required Droidspaces/KernelSU options failed to enable." >&2
+  exit 1
+fi
+
+# 10. Compile kernel Image
 JOBS="$(nproc)"
 echo "[build] Compiling Image using $JOBS threads..."
 make "${MAKE_ARGS[@]}" -j"$JOBS" Image
 
+CCACHE_SUMMARY="disabled"
 if [ "$USE_CCACHE" = "1" ] && command -v ccache >/dev/null 2>&1; then
   ccache -s || true
+  CCACHE_SUMMARY="$(ccache -s 2>/dev/null | grep -iE 'Hits:|Hit rate|Cache size' | tr '\n' ' ' | sed 's/  */ /g' || echo 'enabled')"
 fi
 
 KERNEL_RELEASE="$(make -s "${MAKE_ARGS[@]}" kernelrelease)"
@@ -156,15 +265,21 @@ if [ ! -f "$IMAGE_PATH" ]; then
   exit 1
 fi
 
-echo "[build] Success! Kernel release: $KERNEL_RELEASE"
+BUILD_END_TS="$(date +%s)"
+BUILD_ELAPSED_MIN="$(( (BUILD_END_TS - BUILD_START_TS) / 60 ))m $(( (BUILD_END_TS - BUILD_START_TS) % 60 ))s"
+
+echo "[build] Success in ${BUILD_ELAPSED_MIN}! Kernel release: $KERNEL_RELEASE"
 echo "[build] Image: $IMAGE_PATH ($(du -h "$IMAGE_PATH" | awk '{print $1}'))"
 
-# Export metadata for GitHub Actions / pack_anykernel.sh
 mkdir -p "$WORK_DIR"
 cat > "$WORK_DIR/build_meta.env" <<EOF
 KERNEL_RELEASE=${KERNEL_RELEASE}
 IMAGE_PATH=${IMAGE_PATH}
 LINEAGE_BRANCH=${LINEAGE_BRANCH}
 KSU_REF=${KSU_REF}
+ENABLE_NTSYNC=${ENABLE_NTSYNC}
 LTO_MODE=${LTO_MODE}
+ENABLE_O3=${ENABLE_O3}
+BUILD_ELAPSED=${BUILD_ELAPSED_MIN}
+CCACHE_SUMMARY="${CCACHE_SUMMARY}"
 EOF
