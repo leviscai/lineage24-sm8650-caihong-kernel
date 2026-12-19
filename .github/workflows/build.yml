@@ -87,6 +87,54 @@ jobs:
           echo "Runner CPU cores: $(nproc) | RAM: $(free -h | awk '/^Mem:/ {print $2}')"
           df -h /
 
+      - name: Configure high-memory ZRAM (zstd) + NVMe swap for Full LTO
+        if: ${{ inputs.lto_mode == 'full' }}
+        run: |
+          set -e
+          echo "[mem] Configuring ZRAM (zstd) + NVMe swapfile for Full LTO..."
+          sudo swapoff -a || true
+          sudo rm -f /swapfile /mnt/swapfile || true
+
+          # 1. High-priority ZRAM (zstd, 24G) for fast in-RAM compression
+          if sudo modprobe zram num_devices=1 2>/dev/null || [ -d /sys/block/zram0 ]; then
+            echo 1 | sudo tee /sys/block/zram0/reset >/dev/null 2>&1 || true
+            if grep -q "zstd" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+              echo "zstd" | sudo tee /sys/block/zram0/comp_algorithm >/dev/null
+            elif grep -q "lz4" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+              echo "lz4" | sudo tee /sys/block/zram0/comp_algorithm >/dev/null
+            fi
+            echo "24G" | sudo tee /sys/block/zram0/disksize >/dev/null
+            sudo mkswap /dev/zram0 >/dev/null
+            sudo swapon -p 100 /dev/zram0
+            echo "[mem] ZRAM active: $(cat /sys/block/zram0/comp_algorithm)"
+          else
+            echo "[mem] zram module unavailable on this runner kernel, using NVMe swapfile only."
+          fi
+
+          # 2. Low-priority NVMe swapfile safety net (dynamically sized up to 32G)
+          AVAIL_GB="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
+          if [ "$AVAIL_GB" -ge 65 ]; then
+            SWAP_GB=32
+          elif [ "$AVAIL_GB" -ge 45 ]; then
+            SWAP_GB=20
+          elif [ "$AVAIL_GB" -ge 30 ]; then
+            SWAP_GB=16
+          else
+            SWAP_GB=8
+          fi
+          echo "[mem] Creating ${SWAP_GB}G NVMe swapfile (${AVAIL_GB}G free on /)..."
+          sudo fallocate -l "${SWAP_GB}G" /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count="$((SWAP_GB * 1024))" status=none
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile >/dev/null
+          sudo swapon -p 10 /swapfile
+
+          # 3. Tune runner VM parameters for ZRAM + Full LTO linking
+          sudo sysctl -w vm.swappiness=100 vm.page-cluster=0 vm.vfs_cache_pressure=200 >/dev/null
+
+          free -h
+          swapon --show
+          command -v zramctl >/dev/null 2>&1 && zramctl || true
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
