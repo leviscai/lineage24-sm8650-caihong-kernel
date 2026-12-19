@@ -1,0 +1,145 @@
+name: Build LineageOS 24+ SM8650 (caihong) Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      lineage_branch:
+        description: "LineageOS 24+ branch (e.g. lineage-24.0)"
+        type: string
+        required: true
+        default: "lineage-24.0"
+      custom_ref:
+        description: "Optional commit SHA or tag (empty = branch HEAD)"
+        type: string
+        required: false
+        default: ""
+      ksu_ref:
+        description: "Official tiann/KernelSU branch or tag (default: main)"
+        type: string
+        required: true
+        default: "main"
+      kabi_patch:
+        description: "Droidspaces kABI padding patch (switch slot if bootloop)"
+        type: choice
+        required: true
+        default: "001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch"
+        options:
+          - "001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch"
+          - "001.GKI-below-6.12-fix_sysvipc_kabi_1_2_3.patch"
+          - "001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch"
+      lto_mode:
+        description: "LTO mode (thin = GKI standard, none = faster build)"
+        type: choice
+        required: true
+        default: "thin"
+        options:
+          - "thin"
+          - "none"
+      create_release:
+        description: "Publish AnyKernel3 zip to GitHub Releases"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build caihong (${{ inputs.lineage_branch }} | KernelSU)
+    runs-on: ubuntu-24.04
+
+    env:
+      LINEAGE_BRANCH: ${{ inputs.lineage_branch }}
+      CUSTOM_REF: ${{ inputs.custom_ref }}
+      KSU_REF: ${{ inputs.ksu_ref }}
+      KABI_PATCH: ${{ inputs.kabi_patch }}
+      LTO_MODE: ${{ inputs.lto_mode }}
+      USE_CCACHE: "1"
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: "4G"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl flex git \
+            libelf-dev libssl-dev lz4 python3 tar unzip xz-utils zip zstd
+
+      - name: Restore AOSP Clang toolchain cache
+        uses: actions/cache@v4
+        with:
+          path: work/toolchain
+          key: aosp-clang-sm8650-v1
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-sm8650-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-sm8650-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-
+            ccache-sm8650-${{ inputs.lineage_branch }}-
+
+      - name: Show selected build configuration
+        run: |
+          echo "Device:         OnePlus Pad 2 (caihong / sm8650 oplus)"
+          echo "LineageOS:      ${LINEAGE_BRANCH} (ref: ${CUSTOM_REF:-HEAD})"
+          echo "KernelSU:       Official tiann/KernelSU (ref: ${KSU_REF})"
+          echo "Droidspaces:    All GKI 6.1 ABI-safe options + ${KABI_PATCH}"
+          echo "LTO mode:       ${LTO_MODE}"
+
+      - name: Build kernel Image
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/build.sh
+
+      - name: Package AnyKernel3 zip
+        run: ./scripts/pack_anykernel.sh
+
+      - name: Export build metadata
+        id: meta
+        run: |
+          source work/build_meta.env
+          echo "kernel_release=${KERNEL_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "zip_path=${ZIP_PATH}" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(awk '{print $1}' "${ZIP_PATH}.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload AnyKernel3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.zip_name }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.create_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: caihong-${{ inputs.lineage_branch }}-${{ github.run_number }}
+          name: "OnePlus Pad 2 (caihong) | ${{ steps.meta.outputs.kernel_release }} | KernelSU + Droidspaces"
+          body: |
+            ### LineageOS 24+ SM8650 (OnePlus Pad 2 / `caihong`)
+            - **Kernel Release:** `${{ steps.meta.outputs.kernel_release }}`
+            - **LineageOS Branch:** `${{ inputs.lineage_branch }}`
+            - **KernelSU:** Official `tiann/KernelSU` (`${{ inputs.ksu_ref }}`)
+            - **Droidspaces:** All GKI 6.1 ABI-safe options + kABI patch (`${{ inputs.kabi_patch }}`)
+            - **LTO:** `${{ inputs.lto_mode }}`
+            - **SHA256:** `${{ steps.meta.outputs.sha256 }}`
+
+            > Flash via **Kernel Flasher / Horizon Kernel Flasher** or recovery over LineageOS 24+. Always back up your current `boot` partition first.
+          files: |
+            dist/*.zip
+            dist/*.sha256
