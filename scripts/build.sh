@@ -153,6 +153,11 @@ if [ "$LTO_MODE" = "thin" ]; then
   LD_WRAPPER="$WORK_DIR/ld-thinlto-wrapper.sh"
   cat > "$LD_WRAPPER" <<EOF
 #!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "--version" ] || [ "\$arg" = "-v" ] || [ "\$arg" = "-V" ]; then
+    exec "${TOOLCHAIN_DIR}/bin/ld.lld" "\$@"
+  fi
+done
 exec "${TOOLCHAIN_DIR}/bin/ld.lld" "\$@" \\
   --thinlto-cache-dir="${THINLTO_CACHE_DIR}" \\
   --thinlto-cache-policy="cache_size_bytes=2g:prune_after=168h" \\
@@ -254,10 +259,10 @@ make "${MAKE_ARGS[@]}" -j"$JOBS" Image
 CCACHE_SUMMARY="disabled"
 if [ "$USE_CCACHE" = "1" ] && command -v ccache >/dev/null 2>&1; then
   ccache -s || true
-  CCACHE_SUMMARY="$(ccache -s 2>/dev/null | grep -iE 'Hits:|Hit rate|Cache size' | tr '\n' ' ' | sed 's/  */ /g' || echo 'enabled')"
+  CCACHE_SUMMARY="$(ccache -s 2>/dev/null | grep -iE 'Hits:|Hit rate|Cache size' | tr '\n' ' ' | tr -d '"\$' | sed 's/  */ /g; s/^ //; s/ $//' || echo 'enabled')"
 fi
 
-KERNEL_RELEASE="$(make -s "${MAKE_ARGS[@]}" kernelrelease)"
+KERNEL_RELEASE="$(make -s "${MAKE_ARGS[@]}" kernelrelease 2>/dev/null | tail -n 1 | tr -d '[:space:]')"
 IMAGE_PATH="$OUT_DIR/arch/arm64/boot/Image"
 
 if [ ! -f "$IMAGE_PATH" ]; then
@@ -273,13 +278,13 @@ echo "[build] Image: $IMAGE_PATH ($(du -h "$IMAGE_PATH" | awk '{print $1}'))"
 
 mkdir -p "$WORK_DIR"
 cat > "$WORK_DIR/build_meta.env" <<EOF
-KERNEL_RELEASE=${KERNEL_RELEASE}
-IMAGE_PATH=${IMAGE_PATH}
-LINEAGE_BRANCH=${LINEAGE_BRANCH}
-KSU_REF=${KSU_REF}
-ENABLE_NTSYNC=${ENABLE_NTSYNC}
-LTO_MODE=${LTO_MODE}
-ENABLE_O3=${ENABLE_O3}
-BUILD_ELAPSED=${BUILD_ELAPSED_MIN}
+KERNEL_RELEASE="${KERNEL_RELEASE}"
+IMAGE_PATH="${IMAGE_PATH}"
+LINEAGE_BRANCH="${LINEAGE_BRANCH}"
+KSU_REF="${KSU_REF}"
+ENABLE_NTSYNC="${ENABLE_NTSYNC}"
+LTO_MODE="${LTO_MODE}"
+ENABLE_O3="${ENABLE_O3}"
+BUILD_ELAPSED="${BUILD_ELAPSED_MIN}"
 CCACHE_SUMMARY="${CCACHE_SUMMARY}"
 EOF
