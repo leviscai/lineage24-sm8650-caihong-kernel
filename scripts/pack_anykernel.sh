@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Packages the compiled GKI 6.1 Image into a flashable AnyKernel3 zip.
-# Uses WildKernels/AnyKernel3 (gki-2.0) base + our minimal caihong anykernel.sh.
+# Uses WildKernels/AnyKernel3 (gki-2.0) base + minimal caihong anykernel.sh.
 # ==============================================================================
 set -euo pipefail
 
@@ -30,7 +30,7 @@ rm -rf "$AK3_DIR"
 echo "[pack] Cloning WildKernels/AnyKernel3 (branch: gki-2.0)..."
 git clone --depth=1 --branch gki-2.0 https://github.com/WildKernels/AnyKernel3.git "$AK3_DIR"
 
-# Apply our clean caihong anykernel.sh and copy compiled Image
+# Apply caihong anykernel.sh and copy compiled Image
 cp "$REPO_ROOT/anykernel3/anykernel.sh" "$AK3_DIR/anykernel.sh"
 chmod +x "$AK3_DIR/anykernel.sh"
 cp "$IMAGE_PATH" "$AK3_DIR/Image"

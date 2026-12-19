@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Applies agreed kABI-safe extras from config/extras.conf to gki_defconfig
+# Applies audited kABI-safe extras from config/extras.conf to gki_defconfig
 # and optionally integrates NTSync (root-only /dev/ntsync) for GKI 6.1.
 # ==============================================================================
 set -euo pipefail

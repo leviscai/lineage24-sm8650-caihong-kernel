@@ -78,7 +78,7 @@ fi
 # 4. Apply Droidspaces kABI patch + all ABI-safe GKI options
 KABI_PATCH="$KABI_PATCH" "$SCRIPT_DIR/apply_droidspaces.sh" "$KERNEL_DIR" "$REPO_ROOT/config/droidspaces.conf"
 
-# 5. Apply agreed kABI-safe extras + optional NTSync (root-only)
+# 5. Apply audited kABI-safe extras + optional NTSync (root-only)
 ENABLE_NTSYNC="$ENABLE_NTSYNC" "$SCRIPT_DIR/apply_extras.sh" "$KERNEL_DIR" "$REPO_ROOT/config/extras.conf"
 
 # 6. Integrate Official KernelSU (tiann/KernelSU)
