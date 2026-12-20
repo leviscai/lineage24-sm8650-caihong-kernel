@@ -51,6 +51,11 @@ fi
 [ -w /proc/sys/vm/dirty_bytes ] && echo 268435456 > /proc/sys/vm/dirty_bytes 2>/dev/null
 [ -w /proc/sys/vm/watermark_boost_factor ] && echo 0 > /proc/sys/vm/watermark_boost_factor 2>/dev/null
 
+# Scheduler & uclamp: disable schedstats overhead & prioritize top-app/camera latency (no CPU caps)
+[ -w /proc/sys/kernel/sched_schedstats ] && echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null
+[ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null
+[ -w /dev/cpuctl/camera-daemon/cpu.uclamp.latency_sensitive ] && echo 1 > /dev/cpuctl/camera-daemon/cpu.uclamp.latency_sensitive 2>/dev/null
+
 # Networking: BBR + FQ, 8 MB socket/TCP max buffers (QUIC/WireGuard/BBR), no idle cwnd reset
 [ -w /proc/sys/net/core/default_qdisc ] && echo fq > /proc/sys/net/core/default_qdisc 2>/dev/null
 [ -w /proc/sys/net/ipv4/tcp_congestion_control ] && echo bbr > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
