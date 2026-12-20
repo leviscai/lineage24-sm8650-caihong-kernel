@@ -23,23 +23,28 @@ for d in /sys/block/sd*; do
   [ -w "$d/queue/add_random" ] && echo 0 > "$d/queue/add_random" 2>/dev/null
 done
 
-# Switch ZRAM to zstd safely (never leave device without swap on failure)
-if [ -w /sys/block/zram0/comp_algorithm ] && grep -q zstd /sys/block/zram0/comp_algorithm 2>/dev/null; then
-  if ! grep -q '\[zstd\]' /sys/block/zram0/comp_algorithm 2>/dev/null; then
-    ZSIZE="$(cat /sys/block/zram0/disksize 2>/dev/null)"
-    if [ -z "$ZSIZE" ] || [ "$ZSIZE" = "0" ]; then
-      ZSIZE=6442450944
-    fi
+# Configure ZRAM: 8 GB with lz4 (fast low-latency decompression for 12-16 GB RAM)
+TARGET_ZRAM_ALG="lz4"
+TARGET_ZRAM_BYTES=8589934592
+if [ -w /sys/block/zram0/comp_algorithm ] && grep -q "$TARGET_ZRAM_ALG" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+  CUR_SIZE="$(cat /sys/block/zram0/disksize 2>/dev/null)"
+  if ! grep -q "\[${TARGET_ZRAM_ALG}\]" /sys/block/zram0/comp_algorithm 2>/dev/null || [ "$CUR_SIZE" != "$TARGET_ZRAM_BYTES" ]; then
     if swapoff /dev/block/zram0 2>/dev/null; then
       echo 1 > /sys/block/zram0/reset 2>/dev/null
-      echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true
-      echo "$ZSIZE" > /sys/block/zram0/disksize 2>/dev/null
+      echo "$TARGET_ZRAM_ALG" > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+      echo "$TARGET_ZRAM_BYTES" > /sys/block/zram0/disksize 2>/dev/null
       if mkswap /dev/block/zram0 >/dev/null 2>&1; then
         swapon /dev/block/zram0 >/dev/null 2>&1 || true
       fi
     fi
   fi
 fi
+
+# VM tuning for ZRAM + UFS 3.1 + MGLRU (keep stock swappiness=100 & vfs_cache_pressure=100)
+[ -w /proc/sys/vm/page-cluster ] && echo 0 > /proc/sys/vm/page-cluster 2>/dev/null
+[ -w /proc/sys/vm/dirty_background_bytes ] && echo 67108864 > /proc/sys/vm/dirty_background_bytes 2>/dev/null
+[ -w /proc/sys/vm/dirty_bytes ] && echo 268435456 > /proc/sys/vm/dirty_bytes 2>/dev/null
+[ -w /proc/sys/vm/watermark_boost_factor ] && echo 0 > /proc/sys/vm/watermark_boost_factor 2>/dev/null
 
 # Networking: BBR + FQ (CONFIG_DEFAULT_FQ=y covers wlan0 automatically across reconnects)
 [ -w /proc/sys/net/core/default_qdisc ] && echo fq > /proc/sys/net/core/default_qdisc 2>/dev/null

@@ -327,6 +327,15 @@ jobs:
           if [ "${#UPLOAD_FILES[@]}" -gt 0 ]; then
             gh release upload "$CACHE_TAG" "${UPLOAD_FILES[@]}" --clobber
             echo "[cache] Updated rolling release '$CACHE_TAG'."
+            # Auto-prune stale aosp-clang-*.tar.zst tarballs when setup_toolchain.sh changes
+            if [ "${TC_CACHED:-0}" != "1" ]; then
+              OLD_TC_ASSETS="$(gh release view "$CACHE_TAG" --json assets -q '.assets[].name' 2>/dev/null | grep -E '^aosp-clang-.*\.tar\.zst$' || true)"
+              while read -r old_tc; do
+                [ -z "$old_tc" ] || [ "$old_tc" = "$TC_ASSET" ] && continue
+                echo "[cache] Pruning stale toolchain asset: $old_tc"
+                gh release delete-asset "$CACHE_TAG" "$old_tc" --yes || true
+              done <<< "$OLD_TC_ASSETS"
+            fi
           fi
           rm -rf "$TMP_UP"
 

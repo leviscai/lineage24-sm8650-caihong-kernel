@@ -42,7 +42,7 @@ Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, a
 - **Input & Peripherals:** `UHID`, `INPUT_UINPUT`, USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `pl2303`, `cdc_acm`), Logitech Unifying/Bolt (`HID_LOGITECH_HIDPP`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo). USB-Ethernet adapters use stock GKI `system_dlkm` modules.
 
 ### Reproducible CI & Exact kABI Verification
-- **Rolling Release Cache (`build-cache`):** Persists AOSP Clang, `ccache` (4 GB), and ThinLTO caches as `zstd -T0` tarballs in a rolling prerelease (`build-cache`) — immune to GitHub Actions' 7-day cache expiry and 10 GB quota, with parallel restore/upload.
+- **Rolling Release Cache (`build-cache`):** Persists AOSP Clang, `ccache` (4 GB), and ThinLTO caches as `zstd -T0` tarballs in a single rolling prerelease (`build-cache`) — immune to GitHub Actions' 7-day cache expiry and 10 GB quota, with parallel restore/upload and automatic pruning of old Clang tarballs on toolchain updates.
 - **Exact GKI STG CRC Gate (`scripts/verify_kmi.sh`):** Parses `android/abi_gki_aarch64.stg` and verifies every compiled `vmlinux.symvers` symbol CRC bit-for-bit against stock GKI 6.1 — failing immediately before packaging if even a single symbol drifts. Also verifies the embedded `Image` banner/`vermagic`, `vmlinux` `.BTF` section, and `System.map`.
 - **Single-Source Config Audit:** Captures clean stock `config.base`, publishes `config.diff`, audits every option in `config/droidspaces.conf` and `config/extras.conf` for `=m` fallbacks and `=m → =y` promotions, uses `SOURCE_DATE_EPOCH`/`KBUILD_BUILD_VERSION=1`/`ZERO_AR_DATE=1`, packs sorted `zip -9 -X` AnyKernel3 archives, and writes `SHA256SUMS` + `build-info.json`.
 - **Max-Speed Builds:** Ephemeral `/mnt` NVMe workspace (skips ~80s runner cleanup), universal ZRAM in all LTO modes (`zstd` 24 GB + NVMe overflow for `full`, `lz4` 16 GB for `thin`/`none`) with VM sysctl tuning, `HOSTCC=clang`/`HOSTLD=ld.lld`, `ccache` (`4G`, `compresslevel=1`, `inodecache`), 2 GB `ld.lld` ThinLTO cache, and parallel shallow cloning.
@@ -71,7 +71,7 @@ GKI 6.1 devices load prebuilt vendor modules from `vendor_dlkm`. Any change to c
    ```sh
    su -c sh check_device.sh
    ```
-5. *(Optional)* Install the bundled KernelSU boot-time tuning script (`kyber` I/O for UFS 3.1, ZRAM `zstd`, `BBR` + `fq`, `MGLRU`, `THP madvise`, inotify/mmap limits, `/dev/ntsync` `0666` for Winlator/Mobox — leaves stock `vm.swappiness`, `vm.dirty_*`, and `iostats=1` untouched):
+5. *(Optional)* Install the bundled KernelSU boot-time tuning script (`kyber` I/O for UFS 3.1, 8 GB `lz4` ZRAM, `vm.page-cluster=0`, `vm.dirty_background_bytes=64 MB` / `vm.dirty_bytes=256 MB`, `vm.watermark_boost_factor=0`, `BBR` + `fq`, `MGLRU`, `THP madvise`, inotify/mmap limits, `/dev/ntsync` `0666` for Winlator/Mobox — preserves stock `vm.swappiness=100`, `vm.vfs_cache_pressure=100`, and `iostats=1`):
    ```sh
    su -c 'cp 99-caihong-tune.sh /data/adb/service.d/99-caihong-tune.sh && chmod 755 /data/adb/service.d/99-caihong-tune.sh'
    ```

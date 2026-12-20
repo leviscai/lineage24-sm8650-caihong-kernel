@@ -140,7 +140,11 @@ if [ -r /sys/block/zram0/comp_algorithm ]; then
   ZALG="$(cat /sys/block/zram0/comp_algorithm)"
   ZMB="$(awk '{printf "%.0f", $1/1048576}' /sys/block/zram0/disksize 2>/dev/null || echo 'n/a')"
   SWAP="$(cat /proc/sys/vm/swappiness 2>/dev/null || echo 'n/a')"
-  ok "ZRAM: ${ZMB}MB | alg: $ZALG | swappiness=$SWAP"
+  PCLUSTER="$(cat /proc/sys/vm/page-cluster 2>/dev/null || echo 'n/a')"
+  DBG_MB="$(awk '{printf "%.0f", $1/1048576}' /proc/sys/vm/dirty_background_bytes 2>/dev/null || echo '0')"
+  DB_MB="$(awk '{printf "%.0f", $1/1048576}' /proc/sys/vm/dirty_bytes 2>/dev/null || echo '0')"
+  ok "ZRAM: ${ZMB}MB | alg: $ZALG | swappiness=$SWAP | page-cluster=$PCLUSTER"
+  ok "VM dirty limits: background=${DBG_MB}MB | max=${DB_MB}MB"
 fi
 
 echo ""
