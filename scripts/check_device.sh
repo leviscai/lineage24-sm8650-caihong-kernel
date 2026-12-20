@@ -1,0 +1,134 @@
+#!/system/bin/sh
+# Post-flash verification script for LineageOS 24+ SM8650 (OnePlus Pad 2 / caihong)
+# Usage: su -c sh check_device.sh
+
+PASS=0
+WARN=0
+FAIL=0
+
+ok()   { PASS=$((PASS + 1)); printf "  [OK]   %s\n" "$1"; }
+warn() { WARN=$((WARN + 1)); printf "  [WARN] %s\n" "$1"; }
+fail() { FAIL=$((FAIL + 1)); printf "  [FAIL] %s\n" "$1"; }
+
+echo "=== LineageOS 24+ SM8650 (caihong) Kernel Check ==="
+
+# 1. Kernel Release & Vermagic
+KREL="$(uname -r)"
+echo ""
+echo "[1] Kernel & Modules"
+case "$KREL" in
+  *-dirty*) fail "Kernel release has -dirty suffix: $KREL" ;;
+  *)        ok "Kernel release: $KREL" ;;
+esac
+
+if [ -r /proc/modules ]; then
+  MOD_COUNT="$(wc -l < /proc/modules | tr -d ' ')"
+  if [ "${MOD_COUNT:-0}" -gt 0 ]; then
+    ok "Loaded vendor/kernel modules: $MOD_COUNT"
+  else
+    warn "No loadable modules listed in /proc/modules"
+  fi
+fi
+
+if command -v dmesg >/dev/null 2>&1; then
+  ABI_ERRS="$(dmesg 2>/dev/null | grep -iE 'disagrees about version of symbol|Unknown symbol|vermagic' | head -n 5 || true)"
+  if [ -z "$ABI_ERRS" ]; then
+    ok "dmesg: zero module vermagic / symbol CRC errors"
+  else
+    fail "dmesg reports module ABI errors:"
+    printf "%s\n" "$ABI_ERRS"
+  fi
+fi
+
+# 2. KernelSU
+echo ""
+echo "[2] KernelSU"
+if [ -x /data/adb/ksud ]; then
+  KSU_VER="$(/data/adb/ksud -V 2>/dev/null || echo 'installed')"
+  ok "ksud present: $KSU_VER"
+elif [ -d /data/adb/ksu ]; then
+  ok "/data/adb/ksu directory present"
+else
+  warn "KernelSU userspace (/data/adb/ksud) not detected"
+fi
+
+# 3. NTSync
+echo ""
+echo "[3] NTSync"
+if [ -c /dev/ntsync ]; then
+  PERM="$(stat -c '%a %U:%G' /dev/ntsync 2>/dev/null || ls -l /dev/ntsync)"
+  ok "/dev/ntsync active ($PERM)"
+else
+  warn "/dev/ntsync not present (disabled at build time or not supported)"
+fi
+
+# 4. Droidspaces & kABI Config Guards
+echo ""
+echo "[4] Droidspaces & kABI Guards (/proc/config.gz)"
+if [ -r /proc/config.gz ] && command -v zcat >/dev/null 2>&1; then
+  CFG="$(zcat /proc/config.gz 2>/dev/null || true)"
+  for opt in CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE CONFIG_IPC_NS CONFIG_PID_NS CONFIG_USER_NS CONFIG_DEVTMPFS CONFIG_MACVLAN CONFIG_IP6_NF_NAT CONFIG_TMPFS_XATTR CONFIG_KSU; do
+    if printf "%s\n" "$CFG" | grep -q "^${opt}=y$"; then
+      ok "$opt=y"
+    else
+      fail "$opt is NOT enabled"
+    fi
+  done
+  for bad in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_KSM; do
+    if printf "%s\n" "$CFG" | grep -q "^${bad}=y$"; then
+      fail "kABI-unsafe option enabled: $bad=y"
+    else
+      ok "kABI guard: $bad disabled"
+    fi
+  done
+else
+  warn "/proc/config.gz unreadable (run as root with su -c)"
+fi
+
+# 5. Network Stack
+echo ""
+echo "[5] Network"
+TCP_CC="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo 'n/a')"
+QDISC="$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo 'n/a')"
+TFO="$(cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null || echo 'n/a')"
+ECN="$(cat /proc/sys/net/ipv4/tcp_ecn 2>/dev/null || echo 'n/a')"
+[ "$TCP_CC" = "bbr" ] && ok "TCP congestion control: $TCP_CC" || warn "TCP congestion control: $TCP_CC"
+[ "$QDISC" = "fq" ] && ok "Default qdisc: $QDISC" || warn "Default qdisc: $QDISC"
+ok "tcp_fastopen=$TFO | tcp_ecn=$ECN"
+
+# 6. Storage & I/O Scheduler
+echo ""
+echo "[6] Storage & I/O"
+for dev in sda sde; do
+  if [ -r "/sys/block/$dev/queue/scheduler" ]; then
+    SCHED="$(cat "/sys/block/$dev/queue/scheduler")"
+    RA="$(cat "/sys/block/$dev/queue/read_ahead_kb" 2>/dev/null || echo 'n/a')"
+    IOST="$(cat "/sys/block/$dev/queue/iostats" 2>/dev/null || echo 'n/a')"
+    ok "/dev/$dev scheduler: $SCHED (read_ahead_kb=$RA, iostats=$IOST)"
+  fi
+done
+
+# 7. Memory & ZRAM
+echo ""
+echo "[7] Memory & ZRAM"
+if [ -r /sys/kernel/mm/lru_gen/enabled ]; then
+  MGLRU="$(cat /sys/kernel/mm/lru_gen/enabled)"
+  TTL="$(cat /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null || echo 'n/a')"
+  ok "MGLRU enabled=$MGLRU (min_ttl_ms=$TTL)"
+else
+  warn "MGLRU sysfs not found"
+fi
+if [ -r /sys/kernel/mm/transparent_hugepage/enabled ]; then
+  ok "THP: $(cat /sys/kernel/mm/transparent_hugepage/enabled)"
+fi
+if [ -r /sys/block/zram0/comp_algorithm ]; then
+  ZALG="$(cat /sys/block/zram0/comp_algorithm)"
+  ZSIZE="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
+  ZMB="$((ZSIZE / 1024 / 1024))"
+  SWAP="$(cat /proc/sys/vm/swappiness 2>/dev/null || echo 'n/a')"
+  ok "ZRAM: ${ZMB}MB | alg: $ZALG | swappiness=$SWAP"
+fi
+
+echo ""
+echo "=== Summary: PASS=$PASS | WARN=$WARN | FAIL=$FAIL ==="
+[ "$FAIL" -eq 0 ]

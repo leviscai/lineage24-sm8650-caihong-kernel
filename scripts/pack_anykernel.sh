@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Packages the compiled GKI 6.1 Image into a flashable AnyKernel3 zip.
-# Uses WildKernels/AnyKernel3 (gki-2.0) base + minimal caihong anykernel.sh.
+# Packages the compiled GKI 6.1 Image into a flashable AnyKernel3 zip,
+# generates build-info.json, bundles check_device.sh, and writes SHA256SUMS.
 # ==============================================================================
 set -euo pipefail
 
@@ -38,6 +38,7 @@ cp "$IMAGE_PATH" "$AK3_DIR/Image"
 # Clean git metadata before zipping
 rm -rf "$AK3_DIR/.git" "$AK3_DIR/.github" "$AK3_DIR/README.md"
 
+rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
 DATE_TAG="$(date -u +%Y%m%d)"
 SAFE_VER="$(echo "$KERNEL_RELEASE" | cut -d'-' -f1)"
@@ -49,15 +50,74 @@ pushd "$AK3_DIR" >/dev/null
 zip -r9 "$ZIP_PATH" . -x '*.git*' 'README.md' '*placeholder'
 popd >/dev/null
 
+# Copy post-flash verification helper into dist/
+cp "$REPO_ROOT/scripts/check_device.sh" "$DIST_DIR/check_device.sh"
+chmod +x "$DIST_DIR/check_device.sh"
+
+ZIP_SHA256="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
+IMAGE_SHA256="$(sha256sum "$IMAGE_PATH" | awk '{print $1}')"
+BUILT_AT_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+RUN_URL=""
+if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+  RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+fi
+
+# Generate structured build-info.json
+python3 - "$DIST_DIR/build-info.json" <<PYEOF
+import json
+import os
+import sys
+
+info = {
+    "device": "OnePlus Pad 2",
+    "codename": "caihong",
+    "soc": "sm8650",
+    "lineage_branch": os.environ.get("LINEAGE_BRANCH", "${LINEAGE_BRANCH}"),
+    "kernel_release": "${KERNEL_RELEASE}",
+    "kernel_banner": "${KERNEL_BANNER:-}",
+    "commits": {
+        "kernel": "${KERNEL_COMMIT:-unknown}",
+        "modules": "${MODULES_COMMIT:-unknown}",
+        "kernelsu": "${KSU_COMMIT:-unknown}",
+    },
+    "build": {
+        "clang_version": "${CLANG_VERSION:-unknown}",
+        "lto_mode": "${LTO_MODE:-thin}",
+        "enable_o3": "${ENABLE_O3:-true}",
+        "enable_ntsync": "${ENABLE_NTSYNC:-true}",
+        "kabi_patch": "${KABI_PATCH:-unknown}",
+        "elapsed": "${BUILD_ELAPSED:-n/a}",
+        "built_at_utc": "${BUILT_AT_UTC}",
+        "workflow_run_url": "${RUN_URL}",
+    },
+    "kmi_check": {
+        "status": "${KMI_CHECK_STATUS:-not_run}",
+        "exported_symbols": int("${KMI_EXPORTED_SYMBOLS:-0}"),
+        "vermagic_clean": "${KMI_VERMAGIC_CLEAN:-true}" == "true",
+    },
+    "artifacts": {
+        "zip_name": "${ZIP_NAME}",
+        "zip_sha256": "${ZIP_SHA256}",
+        "image_sha256": "${IMAGE_SHA256}",
+    },
+}
+
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(info, f, indent=2)
+    f.write("\n")
+PYEOF
+
 pushd "$DIST_DIR" >/dev/null
 sha256sum "$ZIP_NAME" > "${ZIP_NAME}.sha256"
+sha256sum "$ZIP_NAME" "build-info.json" "check_device.sh" > "SHA256SUMS"
 popd >/dev/null
 
 echo "[pack] Done!"
-ls -lh "$ZIP_PATH" "${ZIP_PATH}.sha256"
-cat "${ZIP_PATH}.sha256"
+ls -lh "$DIST_DIR"
+cat "$DIST_DIR/SHA256SUMS"
 
 cat >> "$WORK_DIR/build_meta.env" <<EOF
-ZIP_NAME=${ZIP_NAME}
-ZIP_PATH=${ZIP_PATH}
+ZIP_NAME="${ZIP_NAME}"
+ZIP_PATH="${ZIP_PATH}"
+ZIP_SHA256="${ZIP_SHA256}"
 EOF

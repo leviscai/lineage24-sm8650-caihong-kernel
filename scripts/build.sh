@@ -2,7 +2,8 @@
 # ==============================================================================
 # Modern Fast-Build Script for LineageOS 24+ SM8650 (OnePlus Pad 2 / caihong)
 # Features:
-#   - Tuned ccache + ld.lld ThinLTO cache for fast repeat builds
+#   - Parallel shallow clone of kernel & modules with optional commit pinning
+#   - Deterministic KBUILD_BUILD_* metadata + tuned ccache + ThinLTO cache
 #   - Optional -O3 optimization + ThinLTO / Full LTO / No-LTO modes
 #   - Fail-fast pahole (BTF), .config & kABI guard before compilation starts
 #   - Official KernelSU (tiann/KernelSU) + Droidspaces + Extras + NTSync
@@ -16,7 +17,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Configurable environment variables (LineageOS 24+ / Official KernelSU defaults)
 LINEAGE_BRANCH="${LINEAGE_BRANCH:-lineage-24.0}"
-CUSTOM_REF="${CUSTOM_REF:-}"
+KERNEL_REF="${KERNEL_REF:-${CUSTOM_REF:-}}"
+MODULES_REF="${MODULES_REF:-}"
 KSU_REF="${KSU_REF:-main}"
 KABI_PATCH="${KABI_PATCH:-001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch}"
 ENABLE_NTSYNC="${ENABLE_NTSYNC:-1}"
@@ -39,8 +41,9 @@ mkdir -p "$WORK_DIR"
 # 1. Toolchain setup
 "$SCRIPT_DIR/setup_toolchain.sh" "$TOOLCHAIN_DIR"
 export PATH="$TOOLCHAIN_DIR/bin:$PATH"
+CLANG_VERSION="$(clang --version | head -n 1 | tr -d '"\$')"
 
-# 2. Clone LineageOS 24+ kernel & companion modules repo (shallow single-branch)
+# 2. Clone LineageOS 24+ kernel & companion modules repo in parallel
 clone_or_update() {
   local repo="$1"
   local dest="$2"
@@ -53,7 +56,7 @@ clone_or_update() {
   fi
 
   if [ -n "$ref" ]; then
-    echo "[source] Cloning $repo (custom ref: $ref)..."
+    echo "[source] Cloning $repo (pinned ref: $ref)..."
     git clone --depth=1 --single-branch --branch "$branch" "$repo" "$dest" || git clone --depth=1 "$repo" "$dest"
     git -C "$dest" fetch --depth=1 origin "$ref"
     git -C "$dest" checkout FETCH_HEAD
@@ -63,8 +66,19 @@ clone_or_update() {
   fi
 }
 
-clone_or_update "$KERNEL_REPO" "$KERNEL_DIR" "$LINEAGE_BRANCH" "$CUSTOM_REF"
-clone_or_update "$MODULES_REPO" "$MODULES_DIR" "$LINEAGE_BRANCH" ""
+echo "[source] Cloning kernel and modules repositories in parallel..."
+clone_or_update "$KERNEL_REPO" "$KERNEL_DIR" "$LINEAGE_BRANCH" "$KERNEL_REF" &
+PID_KERNEL=$!
+clone_or_update "$MODULES_REPO" "$MODULES_DIR" "$LINEAGE_BRANCH" "$MODULES_REF" &
+PID_MODULES=$!
+
+wait "$PID_KERNEL"
+wait "$PID_MODULES"
+
+KERNEL_COMMIT="$(git -C "$KERNEL_DIR" rev-parse HEAD)"
+MODULES_COMMIT="$(git -C "$MODULES_DIR" rev-parse HEAD)"
+echo "[source] Kernel commit:  $KERNEL_COMMIT"
+echo "[source] Modules commit: $MODULES_COMMIT"
 
 # 3. Clean kernel version string (remove -dirty & disable LOCALVERSION_AUTO)
 DEFCONFIG="$KERNEL_DIR/arch/arm64/configs/gki_defconfig"
@@ -83,6 +97,7 @@ ENABLE_NTSYNC="$ENABLE_NTSYNC" "$SCRIPT_DIR/apply_extras.sh" "$KERNEL_DIR" "$REP
 
 # 6. Integrate Official KernelSU (tiann/KernelSU)
 KSU_REF="$KSU_REF" "$SCRIPT_DIR/setup_ksu.sh" "$KERNEL_DIR"
+KSU_COMMIT="$(git -C "$KERNEL_DIR/KernelSU" rev-parse HEAD 2>/dev/null || echo "$KSU_REF")"
 
 # 7. Configure LTO mode in gki_defconfig
 if [ "$LTO_MODE" = "none" ]; then
@@ -114,9 +129,11 @@ else
   fi
 fi
 
-# 8. Optimize build environment (reproducible timestamp for ccache + optional -O3)
+# 8. Deterministic build metadata (maximizes ccache hits across CI runs) & -O3
 export KBUILD_BUILD_TIMESTAMP
 KBUILD_BUILD_TIMESTAMP="$(git -C "$KERNEL_DIR" log -1 --format=%cd --date=format-local:'%a %b %d %T %z %Y')"
+export KBUILD_BUILD_USER="build-user"
+export KBUILD_BUILD_HOST="build-host"
 
 if [ "$ENABLE_O3" = "1" ] || [ "$ENABLE_O3" = "true" ]; then
   echo "[build] Compiler optimization: -O3 (via KCFLAGS)"
@@ -281,7 +298,12 @@ cat > "$WORK_DIR/build_meta.env" <<EOF
 KERNEL_RELEASE="${KERNEL_RELEASE}"
 IMAGE_PATH="${IMAGE_PATH}"
 LINEAGE_BRANCH="${LINEAGE_BRANCH}"
+KERNEL_COMMIT="${KERNEL_COMMIT}"
+MODULES_COMMIT="${MODULES_COMMIT}"
 KSU_REF="${KSU_REF}"
+KSU_COMMIT="${KSU_COMMIT}"
+KABI_PATCH="${KABI_PATCH}"
+CLANG_VERSION="${CLANG_VERSION}"
 ENABLE_NTSYNC="${ENABLE_NTSYNC}"
 LTO_MODE="${LTO_MODE}"
 ENABLE_O3="${ENABLE_O3}"

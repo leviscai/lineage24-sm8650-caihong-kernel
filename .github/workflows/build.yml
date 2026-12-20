@@ -8,8 +8,13 @@ on:
         type: string
         required: true
         default: "lineage-24.0"
-      custom_ref:
-        description: "Optional commit SHA or tag (empty = branch HEAD)"
+      kernel_ref:
+        description: "Optional kernel commit SHA or tag (empty = branch HEAD)"
+        type: string
+        required: false
+        default: ""
+      modules_ref:
+        description: "Optional modules commit SHA or tag (empty = branch HEAD)"
         type: string
         required: false
         default: ""
@@ -47,7 +52,7 @@ on:
         required: false
         default: true
       create_release:
-        description: "Publish AnyKernel3 zip to GitHub Releases"
+        description: "Publish AnyKernel3 zip, build-info.json & SHA256SUMS to GitHub Releases"
         type: boolean
         required: false
         default: true
@@ -66,7 +71,8 @@ jobs:
 
     env:
       LINEAGE_BRANCH: ${{ inputs.lineage_branch }}
-      CUSTOM_REF: ${{ inputs.custom_ref }}
+      KERNEL_REF: ${{ inputs.kernel_ref }}
+      MODULES_REF: ${{ inputs.modules_ref }}
       KSU_REF: ${{ inputs.ksu_ref }}
       KABI_PATCH: ${{ inputs.kabi_patch }}
       ENABLE_NTSYNC: ${{ inputs.enable_ntsync }}
@@ -170,7 +176,7 @@ jobs:
       - name: Show selected build configuration
         run: |
           echo "Device:         OnePlus Pad 2 (caihong / sm8650 oplus)"
-          echo "LineageOS:      ${LINEAGE_BRANCH} (ref: ${CUSTOM_REF:-HEAD})"
+          echo "LineageOS:      ${LINEAGE_BRANCH} (kernel: ${KERNEL_REF:-HEAD}, modules: ${MODULES_REF:-HEAD})"
           echo "KernelSU:       Official tiann/KernelSU (ref: ${KSU_REF})"
           echo "Droidspaces:    All GKI 6.1 ABI-safe options + ${KABI_PATCH}"
           echo "NTSync:         ${ENABLE_NTSYNC} (root-only /dev/ntsync)"
@@ -182,7 +188,10 @@ jobs:
           chmod +x scripts/*.sh
           ./scripts/build.sh
 
-      - name: Package AnyKernel3 zip
+      - name: Verify KMI, vermagic & symbol CRCs
+        run: ./scripts/verify_kmi.sh
+
+      - name: Package AnyKernel3 zip & build metadata
         run: ./scripts/pack_anykernel.sh
 
       - name: Export build metadata
@@ -190,11 +199,15 @@ jobs:
         run: |
           source work/build_meta.env
           echo "kernel_release=${KERNEL_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "kernel_commit=${KERNEL_COMMIT:0:12}" >> "$GITHUB_OUTPUT"
+          echo "modules_commit=${MODULES_COMMIT:0:12}" >> "$GITHUB_OUTPUT"
+          echo "ksu_commit=${KSU_COMMIT:0:12}" >> "$GITHUB_OUTPUT"
+          echo "kmi_status=${KMI_CHECK_STATUS:-n/a}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
           echo "zip_path=${ZIP_PATH}" >> "$GITHUB_OUTPUT"
           echo "build_elapsed=${BUILD_ELAPSED}" >> "$GITHUB_OUTPUT"
           echo "ccache_summary=${CCACHE_SUMMARY}" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(awk '{print $1}' "${ZIP_PATH}.sha256")" >> "$GITHUB_OUTPUT"
+          echo "sha256=${ZIP_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Write GitHub Step Summary
         if: always()
@@ -203,12 +216,20 @@ jobs:
             echo "## LineageOS 24+ SM8650 (\`caihong\`) Build Summary"
             echo ""
             echo "- **Kernel Release:** \`${{ steps.meta.outputs.kernel_release || 'failed' }}\`"
+            echo "- **Source Commits:** kernel \`${{ steps.meta.outputs.kernel_commit || 'n/a' }}\` | modules \`${{ steps.meta.outputs.modules_commit || 'n/a' }}\` | KernelSU \`${{ steps.meta.outputs.ksu_commit || 'n/a' }}\`"
+            echo "- **KMI / Vermagic Check:** \`${{ steps.meta.outputs.kmi_status || 'n/a' }}\`"
             echo "- **Build Time:** \`${{ steps.meta.outputs.build_elapsed || 'n/a' }}\`"
             echo "- **LTO Mode:** \`${{ inputs.lto_mode }}\` | **-O3:** \`${{ inputs.enable_o3 }}\`"
             echo "- **ccache:** \`${{ steps.meta.outputs.ccache_summary || 'n/a' }}\`"
             echo "- **AnyKernel3 ZIP:** \`${{ steps.meta.outputs.zip_name || 'n/a' }}\`"
             echo "- **SHA256:** \`${{ steps.meta.outputs.sha256 || 'n/a' }}\`"
             echo ""
+            if [ -f work/kmi_report.md ]; then
+              echo "### KMI & Vermagic Verification"
+              echo ""
+              cat work/kmi_report.md
+              echo ""
+            fi
             if [ -f work/config_summary.md ]; then
               echo "### Verified Kernel Config Flags"
               echo ""
@@ -216,13 +237,16 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload AnyKernel3 artifact
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.meta.outputs.zip_name }}
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/SHA256SUMS
+            dist/build-info.json
+            dist/check_device.sh
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -234,8 +258,9 @@ jobs:
           body: |
             ### LineageOS 24+ SM8650 (OnePlus Pad 2 / `caihong`)
             - **Kernel Release:** `${{ steps.meta.outputs.kernel_release }}`
-            - **LineageOS Branch:** `${{ inputs.lineage_branch }}`
-            - **KernelSU:** Official `tiann/KernelSU` (`${{ inputs.ksu_ref }}`)
+            - **LineageOS Branch:** `${{ inputs.lineage_branch }}` (kernel `${{ steps.meta.outputs.kernel_commit }}`, modules `${{ steps.meta.outputs.modules_commit }}`)
+            - **KernelSU:** Official `tiann/KernelSU` (`${{ inputs.ksu_ref }}` @ `${{ steps.meta.outputs.ksu_commit }}`)
+            - **KMI / Vermagic Check:** `${{ steps.meta.outputs.kmi_status }}`
             - **Droidspaces:** All GKI 6.1 ABI-safe options + kABI patch (`${{ inputs.kabi_patch }}`)
             - **NTSync (root-only):** `${{ inputs.enable_ntsync }}`
             - **Extras (kABI-safe):** BBRv1 + FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL Target, WireGuard, Kyber/BFQ, NTFS3/Btrfs/exFAT/SquashFS (ZSTD/LZ4), CIFS/NFSv4, UASP, UHID/UINPUT, MGLRU, THP (madvise), DAMON, USB-Ethernet/Serial & Gamepads
@@ -243,6 +268,10 @@ jobs:
             - **SHA256:** `${{ steps.meta.outputs.sha256 }}`
 
             > Flash via **Kernel Flasher / Horizon Kernel Flasher** or recovery over LineageOS 24+. Always back up your current `boot` partition first.
+            > After booting, you can verify all kernel features on-device with `su -c sh check_device.sh`.
           files: |
             dist/*.zip
             dist/*.sha256
+            dist/SHA256SUMS
+            dist/build-info.json
+            dist/check_device.sh

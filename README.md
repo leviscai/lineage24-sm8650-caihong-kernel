@@ -1,7 +1,7 @@
 # LineageOS 24+ SM8650 Kernel Builder (`caihong` / OnePlus Pad 2)
 
 [![Device](https://img.shields.io/badge/Device-OnePlus%20Pad%202%20(caihong)-red?style=flat-square)](#supported-device)
-[![ROM](https://img.shields.io/badge/ROM-LineageOS%2024%2B-167C80?style=flat-square)](#overview)
+[![ROM](https://img.shields.io/badge/ROM-LineageOS%2024%2B-167C80?style=flat-square)](#supported-device)
 [![Kernel](https://img.shields.io/badge/GKI-6.1%20LTS%20(SM8650)-blue?style=flat-square)](#features)
 [![Root](https://img.shields.io/badge/Root-Official%20KernelSU-orange?style=flat-square)](#features)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-brightgreen?style=flat-square)](LICENSE)
@@ -40,11 +40,13 @@ Every option in `extras.conf` exists in mainline Linux 6.1 and is audited to pre
 - **Memory Management:** `MGLRU` (`CONFIG_LRU_GEN_ENABLED`), `THP` (`madvise`), and `DAMON` (`DAMON_PADDR` + `DAMON_RECLAIM`).
 - **Input & Peripherals:** `UHID`, `INPUT_UINPUT` (for Sunshine/Moonlight and virtual input), USB-Ethernet (`r8152`, `ax88179_178a`, `cdc_ether`, `rndis_host`), USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `cdc_acm`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo).
 
-### Fast, Modern CI Pipeline
-- **Caching:** AOSP Clang toolchain cache, tuned `ccache` (reproducible `KBUILD_BUILD_TIMESTAMP`), and `ld.lld` **ThinLTO cache** (`cache_size_bytes=2g:prune_after=168h`).
-- **Fail-Fast Guards:** Verifies `pahole` (BTF), all required KernelSU/Droidspaces/NTSync config flags, and hard-aborts before compilation if any kABI-breaking option is enabled.
-- **Compiler Options:** Toggleable Clang `-O3` (`KCFLAGS`) and selectable LTO modes (`thin` / `full` / `none`).
-- **Observability & Maintenance:** Detailed GitHub Step Summary table, `concurrency` protection, and a 1-click **Cleanup Build Caches** workflow.
+### Fast, Reproducible CI Pipeline
+- **Parallel Cloning & Pinning:** Clones kernel and modules trees in parallel with optional commit SHA/tag pinning (`kernel_ref`, `modules_ref`, `ksu_ref`).
+- **Caching & Determinism:** AOSP Clang toolchain cache, deterministic `KBUILD_BUILD_TIMESTAMP`/`USER`/`HOST` for maximum `ccache` hit rates, and `ld.lld` **ThinLTO cache** (`cache_size_bytes=2g:prune_after=168h`).
+- **Full LTO Runner Memory Boost:** Automatically configures 24 GB `zstd` ZRAM + up to 32 GB NVMe swapfile on GitHub runners when `lto_mode=full` is selected.
+- **Pre- & Post-Build Verification Gates:** Fail-fast `pahole` (BTF), `.config`, and kABI guard before compilation, followed by `scripts/verify_kmi.sh` (compiled `Image` banner/`vermagic` check, `symvers` CRC audit, GKI KMI symbol coverage, and `System.map` verification).
+- **Release Provenance & Diagnostics:** Publishes `AnyKernel3-*.zip`, `SHA256SUMS`, `build-info.json` (exact source commits, compiler, KMI status, run URL), and `check_device.sh` for 1-command on-device verification.
+- **Maintenance Workflows:** Weekly/manual **Check Upstream Updates** workflow (no compile needed) and 1-click **Cleanup Build Caches**.
 
 ---
 
@@ -58,13 +60,17 @@ GKI 6.1 devices load prebuilt vendor modules from `vendor_dlkm`. Modifying core 
 
 ---
 
-## Installation
+## Installation & Post-Flash Check
 
 > **Disclaimer:** Flashing custom kernels carries inherent risk. Always back up your stock `boot` partition before flashing.
 
 1. Download the latest `AnyKernel3-caihong-*.zip` from the **Releases** page (or workflow **Artifacts**).
 2. Flash the `.zip` using **Kernel Flasher**, **Horizon Kernel Flasher**, or a compatible custom recovery over LineageOS 24+.
 3. Reboot and install the official **KernelSU Manager** app from [`tiann/KernelSU`](https://github.com/tiann/KernelSU/releases).
+4. *(Optional)* Verify all kernel features and vendor module health on-device using the bundled `check_device.sh`:
+   ```sh
+   su -c sh check_device.sh
+   ```
 
 The AnyKernel3 package only updates the GKI `Image` inside `boot` and does not touch `vendor_boot`, `dtbo`, or `vendor_dlkm`.
 
@@ -79,15 +85,18 @@ The AnyKernel3 package only updates the GKI `Image` inside `boot` and does not t
 | Input | Default | Description |
 | --- | --- | --- |
 | `lineage_branch` | `lineage-24.0` | LineageOS 24+ kernel/modules branch |
-| `custom_ref` | *(empty)* | Optional commit SHA or tag (empty = branch `HEAD`) |
+| `kernel_ref` | *(empty)* | Optional kernel commit SHA or tag (empty = branch `HEAD`) |
+| `modules_ref` | *(empty)* | Optional modules commit SHA or tag (empty = branch `HEAD`) |
 | `ksu_ref` | `main` | Official `tiann/KernelSU` branch or tag |
 | `kabi_patch` | `..._6_7_8.patch` | Droidspaces GKI 6.1 kABI slot (`_6_7_8`, `_1_2_3`, `_3_4_5`) |
 | `enable_ntsync` | `true` | Include root-only `/dev/ntsync` backport |
-| `lto_mode` | `thin` | `thin` (fast + ThinLTO cache), `full` (max opt), `none` (quick test) |
+| `lto_mode` | `thin` | `thin` (fast + ThinLTO cache), `full` (max opt + ZRAM/swap), `none` (quick test) |
 | `enable_o3` | `true` | Compile with Clang `-O3` (`false` = stock `-O2`) |
-| `create_release` | `true` | Publish flashable AnyKernel3 `.zip` + `.sha256` to GitHub Releases |
+| `create_release` | `true` | Publish flashable `.zip`, `SHA256SUMS`, `build-info.json`, and `check_device.sh` |
 
-To clear build caches at any time, run the **Cleanup Build Caches** workflow from the **Actions** tab.
+Additional workflows in the **Actions** tab:
+- **Check Upstream Updates** — compares latest LineageOS kernel/modules & KernelSU `HEAD` commits against your latest Release's `build-info.json` (runs weekly + on demand).
+- **Cleanup Build Caches** — clears GitHub Actions caches in one click.
 
 ---
 
@@ -96,7 +105,8 @@ To clear build caches at any time, run the **Cleanup Build Caches** workflow fro
 ```text
 .
 ├── .github/workflows/
-│   ├── build.yml               # Main kernel build & release workflow
+│   ├── build.yml               # Main kernel build, KMI check & release workflow
+│   ├── check-upstream.yml      # Weekly/manual LineageOS & KernelSU update checker
 │   └── cleanup-cache.yml       # One-click GitHub Actions cache cleaner
 ├── anykernel3/
 │   └── anykernel.sh            # Minimal GKI 6.1 AnyKernel3 installer for caihong
@@ -106,10 +116,12 @@ To clear build caches at any time, run the **Cleanup Build Caches** workflow fro
 ├── scripts/
 │   ├── apply_droidspaces.sh    # Applies kABI padding patch & droidspaces.conf
 │   ├── apply_extras.sh         # Applies extras.conf & optional NTSync patches
-│   ├── build.sh                # Orchestrates clone, config, fail-fast checks & build
-│   ├── pack_anykernel.sh       # Packages AnyKernel3 zip + SHA256 checksum
+│   ├── build.sh                # Parallel clone, deterministic ccache, fail-fast checks & build
+│   ├── check_device.sh         # Post-flash on-device kernel & module verification script
+│   ├── pack_anykernel.sh       # Packages AnyKernel3 zip, build-info.json & SHA256SUMS
 │   ├── setup_ksu.sh            # Integrates official tiann/KernelSU
-│   └── setup_toolchain.sh      # Fetches official AOSP Clang toolchain
+│   ├── setup_toolchain.sh      # Fetches official AOSP Clang toolchain
+│   └── verify_kmi.sh           # Post-build Image banner, vermagic & symvers CRC gate
 ├── LICENSE                     # The Unlicense (Public Domain)
 └── README.md
 ```
