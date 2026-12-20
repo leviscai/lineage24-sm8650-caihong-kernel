@@ -128,6 +128,8 @@ DEFCONFIG_TARGETS=("$DEFCONFIG_BASE")
 for frag in ${DEFCONFIG_FRAGMENTS[@]+"${DEFCONFIG_FRAGMENTS[@]}"}; do
   if [ -f "$KERNEL_DIR/arch/arm64/configs/$frag" ]; then
     DEFCONFIG_TARGETS+=("$frag")
+  else
+    warn "Defconfig fragment not found (skipping): arch/arm64/configs/$frag"
   fi
 done
 
@@ -184,11 +186,13 @@ fi
 # 5. Apply patches & config layers directly onto merged $OUT_DIR/.config
 #    (strictly AFTER vendor defconfig fragments so fragments cannot overwrite them)
 TARGET_CFG="$OUT_DIR/.config"
+PATCH_SHA_LOG="$WORK_DIR/patch_sha256.tsv"
+: > "$PATCH_SHA_LOG"
 
-KABI_PATCH="$KABI_PATCH" TARGET_CONFIG="$TARGET_CFG" \
+KABI_PATCH="$KABI_PATCH" TARGET_CONFIG="$TARGET_CFG" PATCH_SHA_LOG="$PATCH_SHA_LOG" \
   "$REPO_ROOT/scripts/apply_droidspaces.sh" "$KERNEL_DIR" "$REPO_ROOT/config/droidspaces.conf"
 
-ENABLE_NTSYNC="$ENABLE_NTSYNC" TARGET_CONFIG="$TARGET_CFG" \
+ENABLE_NTSYNC="$ENABLE_NTSYNC" TARGET_CONFIG="$TARGET_CFG" PATCH_SHA_LOG="$PATCH_SHA_LOG" \
   "$REPO_ROOT/scripts/apply_extras.sh" "$KERNEL_DIR" "$REPO_ROOT/config/extras.conf"
 
 KSU_REF="$KSU_REF" TARGET_CONFIG="$TARGET_CFG" \

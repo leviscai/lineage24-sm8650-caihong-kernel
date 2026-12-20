@@ -80,6 +80,8 @@ jobs:
       build_elapsed: ${{ steps.meta.outputs.build_elapsed }}
       sha256: ${{ steps.meta.outputs.sha256 }}
       image_sha256: ${{ steps.meta.outputs.image_sha256 }}
+      safe_branch: ${{ steps.meta.outputs.safe_branch }}
+      tune_name: ${{ steps.meta.outputs.tune_name }}
 
     env:
       LINEAGE_BRANCH: ${{ inputs.lineage_branch }}
@@ -131,10 +133,18 @@ jobs:
 
           # 2. Configure optimal ZRAM in ALL LTO modes (zstd 24G for Full LTO, lz4 16G for Thin/None)
           (
-            sudo swapoff -a || true
-            sudo rm -f /swapfile /mnt/swapfile || true
-
+            HAS_ZRAM=0
             if sudo modprobe zram num_devices=1 2>/dev/null || [ -d /sys/block/zram0 ]; then
+              HAS_ZRAM=1
+            fi
+
+            # Only remove stock swap if we are actually replacing it with ZRAM or a Full-LTO swapfile
+            if [ "$HAS_ZRAM" -eq 1 ] || [ "$LTO_MODE" = "full" ]; then
+              sudo swapoff -a || true
+              sudo rm -f /swapfile /mnt/swapfile || true
+            fi
+
+            if [ "$HAS_ZRAM" -eq 1 ]; then
               echo 1 | sudo tee /sys/block/zram0/reset >/dev/null 2>&1 || true
               if [ "$LTO_MODE" = "full" ]; then
                 ALGS="zstd lz4"
@@ -144,7 +154,7 @@ jobs:
                 ZRAM_SIZE="16G"
               fi
               for alg in $ALGS; do
-                if grep -q "$alg" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+                if grep -Eq "(^| |\[)${alg}(\]| |$)" /sys/block/zram0/comp_algorithm 2>/dev/null; then
                   echo "$alg" | sudo tee /sys/block/zram0/comp_algorithm >/dev/null
                   break
                 fi
@@ -183,7 +193,9 @@ jobs:
             libelf-dev libssl-dev lz4 python3 tar unzip xz-utils zip zstd
 
           wait "$ZRAM_PID"
-          [ "$NEED_CLEANUP" -eq 1 ] && wait "$CLEAN_PID"
+          if [ "$NEED_CLEANUP" -eq 1 ]; then
+            wait "$CLEAN_PID"
+          fi
 
           echo "Runner CPU cores: $(nproc) | RAM: $(free -h | awk '/^Mem:/ {print $2}')"
           pahole --version
@@ -195,12 +207,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          SAFE_BRANCH="${LINEAGE_BRANCH//\//-}"
           TC_HASH="$(sha256sum scripts/setup_toolchain.sh | cut -c1-12)"
           TC_ASSET="aosp-clang-${TC_HASH}.tar.zst"
-          CC_ASSET="ccache-${LINEAGE_BRANCH}-${LTO_MODE}-o3_${ENABLE_O3}.tar.zst"
-          TL_ASSET="thinlto-${LINEAGE_BRANCH}-${TC_HASH}-o3_${ENABLE_O3}.tar.zst"
+          CC_ASSET="ccache-${SAFE_BRANCH}-${LTO_MODE}-o3_${ENABLE_O3}.tar.zst"
+          TL_ASSET="thinlto-${SAFE_BRANCH}-${TC_HASH}-o3_${ENABLE_O3}.tar.zst"
 
           {
+            echo "SAFE_BRANCH=${SAFE_BRANCH}"
             echo "TC_ASSET=${TC_ASSET}"
             echo "CC_ASSET=${CC_ASSET}"
             echo "TL_ASSET=${TL_ASSET}"
@@ -208,7 +222,11 @@ jobs:
 
           if ! gh release view "$CACHE_TAG" >/dev/null 2>&1; then
             echo "[cache] Rolling release '$CACHE_TAG' not created yet (first run)."
-            echo "TC_CACHED=0" >> "$GITHUB_ENV"
+            {
+              echo "TC_CACHED=0"
+              echo "CC_CACHED=0"
+              echo "TL_CACHED=0"
+            } >> "$GITHUB_ENV"
             exit 0
           fi
 
@@ -236,17 +254,34 @@ jobs:
             fi
           ) & PIDS+=($!)
 
-          ( restore_asset "$CC_ASSET" "$CCACHE_DIR" || echo "[cache] No prior $CC_ASSET (cold ccache)" ) & PIDS+=($!)
+          (
+            if restore_asset "$CC_ASSET" "$CCACHE_DIR"; then
+              echo "CC_CACHED=1" > "$TMP_DL/cc.flag"
+            else
+              echo "[cache] No prior $CC_ASSET (cold ccache)"
+              echo "CC_CACHED=0" > "$TMP_DL/cc.flag"
+            fi
+          ) & PIDS+=($!)
 
           if [ "$LTO_MODE" = "thin" ]; then
-            ( restore_asset "$TL_ASSET" "$THINLTO_CACHE_DIR" || echo "[cache] No prior $TL_ASSET (cold ThinLTO)" ) & PIDS+=($!)
+            (
+              if restore_asset "$TL_ASSET" "$THINLTO_CACHE_DIR"; then
+                echo "TL_CACHED=1" > "$TMP_DL/tl.flag"
+              else
+                echo "[cache] No prior $TL_ASSET (cold ThinLTO)"
+                echo "TL_CACHED=0" > "$TMP_DL/tl.flag"
+              fi
+            ) & PIDS+=($!)
+          else
+            echo "TL_CACHED=0" > "$TMP_DL/tl.flag"
           fi
 
           for pid in "${PIDS[@]}"; do
             wait "$pid"
           done
 
-          cat "$TMP_DL/tc.flag" >> "$GITHUB_ENV"
+          cat "$TMP_DL/tc.flag" "$TMP_DL/cc.flag" "$TMP_DL/tl.flag" >> "$GITHUB_ENV"
+          touch "${WORK_DIR}/.cache-restored-stamp"
           rm -rf "$TMP_DL"
 
       - name: Show selected build configuration
@@ -288,21 +323,41 @@ jobs:
           mkdir -p "$TMP_UP"
           PIDS=()
 
-          if [ "${TC_CACHED:-0}" != "1" ] && [ -x "$WORK_DIR/toolchain/bin/clang" ]; then
-            (
-              echo "[cache] Packing $TC_ASSET..."
-              tar -I "zstd -T0 -3" -cf "$TMP_UP/$TC_ASSET" -C "$WORK_DIR/toolchain" .
-            ) & PIDS+=($!)
+          TC_IS_PRIMARY=1
+          if [ -f "$WORK_DIR/toolchain/.clang_is_primary" ]; then
+            TC_IS_PRIMARY="$(cat "$WORK_DIR/toolchain/.clang_is_primary" 2>/dev/null || echo 1)"
           fi
 
-          if [ -d "$CCACHE_DIR" ] && [ -n "$(ls -A "$CCACHE_DIR" 2>/dev/null)" ]; then
+          if [ "${TC_CACHED:-0}" != "1" ] && [ -x "$WORK_DIR/toolchain/bin/clang" ]; then
+            if [ "$TC_IS_PRIMARY" = "1" ]; then
+              (
+                echo "[cache] Packing $TC_ASSET..."
+                tar -I "zstd -T0 -3" -cf "$TMP_UP/$TC_ASSET" -C "$WORK_DIR/toolchain" .
+              ) & PIDS+=($!)
+            else
+              echo "[cache] Skipping upload of fallback Clang so primary key $TC_ASSET stays clean."
+            fi
+          fi
+
+          STAMP="${WORK_DIR}/.cache-restored-stamp"
+          CC_DIRTY=1
+          if [ "${CC_CACHED:-0}" = "1" ] && [ -f "$STAMP" ] && [ -z "$(find "$CCACHE_DIR" -type f ! -name 'stats*' ! -name 'ccache.conf' -newer "$STAMP" -print -quit 2>/dev/null)" ]; then
+            CC_DIRTY=0
+            echo "[cache] ccache unchanged (100% hit), skipping re-upload."
+          fi
+          if [ "$CC_DIRTY" -eq 1 ] && [ -d "$CCACHE_DIR" ] && [ -n "$(ls -A "$CCACHE_DIR" 2>/dev/null)" ]; then
             (
               echo "[cache] Packing $CC_ASSET..."
               tar -I "zstd -T0 -3" -cf "$TMP_UP/$CC_ASSET" -C "$CCACHE_DIR" .
             ) & PIDS+=($!)
           fi
 
-          if [ "$LTO_MODE" = "thin" ] && [ -d "$THINLTO_CACHE_DIR" ] && [ -n "$(ls -A "$THINLTO_CACHE_DIR" 2>/dev/null)" ]; then
+          TL_DIRTY=1
+          if [ "${TL_CACHED:-0}" = "1" ] && [ -f "$STAMP" ] && [ -z "$(find "$THINLTO_CACHE_DIR" -type f ! -name 'llvmcache.timestamp' -newer "$STAMP" -print -quit 2>/dev/null)" ]; then
+            TL_DIRTY=0
+            echo "[cache] ThinLTO cache unchanged, skipping re-upload."
+          fi
+          if [ "$LTO_MODE" = "thin" ] && [ "$TL_DIRTY" -eq 1 ] && [ -d "$THINLTO_CACHE_DIR" ] && [ -n "$(ls -A "$THINLTO_CACHE_DIR" 2>/dev/null)" ]; then
             (
               echo "[cache] Packing $TL_ASSET..."
               tar -I "zstd -T0 -3" -cf "$TMP_UP/$TL_ASSET" -C "$THINLTO_CACHE_DIR" .
@@ -329,11 +384,12 @@ jobs:
             gh release upload "$CACHE_TAG" "${UPLOAD_FILES[@]}" --clobber
             echo "[cache] Updated rolling release '$CACHE_TAG'."
             # Auto-prune stale aosp-clang-* & thinlto-* tarballs when setup_toolchain.sh changes
-            if [ "${TC_CACHED:-0}" != "1" ]; then
+            if [ "${TC_CACHED:-0}" != "1" ] && [ "$TC_IS_PRIMARY" = "1" ]; then
               ALL_ASSETS="$(gh release view "$CACHE_TAG" --json assets -q '.assets[].name' 2>/dev/null || true)"
               while read -r old_asset; do
                 [ -z "$old_asset" ] && continue
-                if [[ "$old_asset" == aosp-clang-*.tar.zst && "$old_asset" != "$TC_ASSET" ]] ||                    [[ "$old_asset" == "thinlto-${LINEAGE_BRANCH}-"*"-o3_${ENABLE_O3}.tar.zst" && "$old_asset" != "$TL_ASSET" ]]; then
+                if [[ "$old_asset" == aosp-clang-*.tar.zst && "$old_asset" != "$TC_ASSET" ]] || \
+                   [[ "$old_asset" == "thinlto-${SAFE_BRANCH}-"*"-o3_${ENABLE_O3}.tar.zst" && "$old_asset" != "$TL_ASSET" ]]; then
                   echo "[cache] Pruning stale toolchain/ThinLTO asset: $old_asset"
                   gh release delete-asset "$CACHE_TAG" "$old_asset" --yes || true
                 fi
@@ -344,49 +400,61 @@ jobs:
 
       - name: Export build metadata
         id: meta
+        if: always()
         run: |
+          [ -f "${WORK_DIR}/build_meta.env" ] || exit 0
           source "${WORK_DIR}/build_meta.env"
           {
-            echo "device_name=${DEVICE_NAME}"
-            echo "device_codename=${DEVICE_CODENAME}"
-            echo "soc_name=${SOC_NAME}"
-            echo "kernel_release=${KERNEL_RELEASE}"
+            echo "device_name=${DEVICE_NAME:-}"
+            echo "device_codename=${DEVICE_CODENAME:-}"
+            echo "soc_name=${SOC_NAME:-}"
+            echo "kernel_release=${KERNEL_RELEASE:-}"
             echo "kernel_commit=${KERNEL_COMMIT:0:12}"
             echo "modules_commit=${MODULES_COMMIT:0:12}"
             echo "ksu_commit=${KSU_COMMIT:0:12}"
             echo "kmi_status=${KMI_CHECK_STATUS:-n/a}"
-            echo "zip_name=${ZIP_NAME}"
-            echo "build_elapsed=${BUILD_ELAPSED}"
-            echo "ccache_summary=${CCACHE_SUMMARY}"
-            echo "sha256=${ZIP_SHA256}"
-            echo "image_sha256=${IMAGE_SHA256}"
+            echo "zip_name=${ZIP_NAME:-}"
+            echo "build_elapsed=${BUILD_ELAPSED:-n/a}"
+            echo "ccache_summary=${CCACHE_SUMMARY:-n/a}"
+            echo "sha256=${ZIP_SHA256:-}"
+            echo "image_sha256=${IMAGE_SHA256:-}"
+            echo "safe_branch=${SAFE_BRANCH:-${LINEAGE_BRANCH//\//-}}"
+            echo "tune_name=${TUNE_NAME:-}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Write GitHub Step Summary
         if: always()
+        env:
+          SUM_CODENAME: ${{ steps.meta.outputs.device_codename || 'kernel' }}
+          SUM_RELEASE: ${{ steps.meta.outputs.kernel_release || 'failed' }}
+          SUM_KCOMMIT: ${{ steps.meta.outputs.kernel_commit || 'n/a' }}
+          SUM_MCOMMIT: ${{ steps.meta.outputs.modules_commit || 'n/a' }}
+          SUM_KSUCOMMIT: ${{ steps.meta.outputs.ksu_commit || 'n/a' }}
+          SUM_KMI: ${{ steps.meta.outputs.kmi_status || 'n/a' }}
+          SUM_ELAPSED: ${{ steps.meta.outputs.build_elapsed || 'n/a' }}
+          SUM_CCACHE: ${{ steps.meta.outputs.ccache_summary || 'n/a' }}
+          SUM_ZIP: ${{ steps.meta.outputs.zip_name || 'n/a' }}
+          SUM_SHA256: ${{ steps.meta.outputs.sha256 || 'n/a' }}
+          SUM_IMG_SHA256: ${{ steps.meta.outputs.image_sha256 || 'n/a' }}
         run: |
           {
-            echo "## LineageOS 24+ (\`${{ steps.meta.outputs.device_codename || 'kernel' }}\`) Build Summary"
-            echo ""
-            echo "- **Kernel Release:** \`${{ steps.meta.outputs.kernel_release || 'failed' }}\`"
-            echo "- **Source Commits:** kernel \`${{ steps.meta.outputs.kernel_commit || 'n/a' }}\` | modules \`${{ steps.meta.outputs.modules_commit || 'n/a' }}\` | KernelSU \`${{ steps.meta.outputs.ksu_commit || 'n/a' }}\`"
-            echo "- **KMI / Vermagic / BTF Check:** \`${{ steps.meta.outputs.kmi_status || 'n/a' }}\`"
-            echo "- **Build Time:** \`${{ steps.meta.outputs.build_elapsed || 'n/a' }}\`"
-            echo "- **LTO Mode:** \`${{ inputs.lto_mode }}\` | **-O3:** \`${{ inputs.enable_o3 }}\`"
-            echo "- **ccache:** \`${{ steps.meta.outputs.ccache_summary || 'n/a' }}\`"
-            echo "- **AnyKernel3 ZIP:** \`${{ steps.meta.outputs.zip_name || 'n/a' }}\`"
-            echo "- **ZIP SHA256:** \`${{ steps.meta.outputs.sha256 || 'n/a' }}\`"
-            echo "- **Image SHA256:** \`${{ steps.meta.outputs.image_sha256 || 'n/a' }}\`"
-            echo ""
+            printf '## LineageOS 24+ (`%s`) Build Summary\n\n' "$SUM_CODENAME"
+            printf -- '- **Kernel Release:** `%s`\n' "$SUM_RELEASE"
+            printf -- '- **Source Commits:** kernel `%s` | modules `%s` | KernelSU `%s`\n' "$SUM_KCOMMIT" "$SUM_MCOMMIT" "$SUM_KSUCOMMIT"
+            printf -- '- **KMI / Vermagic / BTF Check:** `%s`\n' "$SUM_KMI"
+            printf -- '- **Build Time:** `%s`\n' "$SUM_ELAPSED"
+            printf -- '- **LTO Mode:** `%s` | **-O3:** `%s`\n' "$LTO_MODE" "$ENABLE_O3"
+            printf -- '- **ccache:** `%s`\n' "$SUM_CCACHE"
+            printf -- '- **AnyKernel3 ZIP:** `%s`\n' "$SUM_ZIP"
+            printf -- '- **ZIP SHA256:** `%s`\n' "$SUM_SHA256"
+            printf -- '- **Image SHA256:** `%s`\n\n' "$SUM_IMG_SHA256"
             if [ -f "${WORK_DIR}/kmi_report.md" ]; then
-              echo "### KMI, Vermagic & BTF Verification"
-              echo ""
+              printf '### KMI, Vermagic & BTF Verification\n\n'
               cat "${WORK_DIR}/kmi_report.md"
-              echo ""
+              printf '\n'
             fi
             if [ -f "${WORK_DIR}/config_summary.md" ]; then
-              echo "### Verified Kernel Config Flags"
-              echo ""
+              printf '### Verified Kernel Config Flags\n\n'
               cat "${WORK_DIR}/config_summary.md"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -394,7 +462,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.meta.outputs.device_codename }}-${{ inputs.lineage_branch }}-${{ github.run_number }}
+          name: ${{ steps.meta.outputs.device_codename }}-${{ steps.meta.outputs.safe_branch }}-${{ github.run_number }}
           path: |
             dist/*.zip
             dist/SHA256SUMS
@@ -417,13 +485,13 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.build.outputs.device_codename }}-${{ inputs.lineage_branch }}-${{ github.run_number }}
+          name: ${{ needs.build.outputs.device_codename }}-${{ needs.build.outputs.safe_branch }}-${{ github.run_number }}
           path: dist
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ needs.build.outputs.device_codename }}-${{ inputs.lineage_branch }}-${{ github.run_number }}
+          tag_name: ${{ needs.build.outputs.device_codename }}-${{ needs.build.outputs.safe_branch }}-${{ github.run_number }}
           name: "${{ needs.build.outputs.device_name }} (${{ needs.build.outputs.device_codename }}) | ${{ needs.build.outputs.kernel_release }} | KernelSU + Droidspaces"
           body: |
             ### LineageOS 24+ (${{ needs.build.outputs.device_name }} / `${{ needs.build.outputs.device_codename }}` / `${{ needs.build.outputs.soc_name }}`)
@@ -439,7 +507,7 @@ jobs:
             - **Image SHA256:** `${{ needs.build.outputs.image_sha256 }}`
 
             > Flash via **Kernel Flasher / Horizon Kernel Flasher** or recovery over LineageOS 24+. Always back up your current `boot` partition first.
-            > Included helpers & audit files: `config.diff` (`diffconfig` vs stock), `build-info.json`, `SHA256SUMS`, `check_device.sh`, and `99-${{ needs.build.outputs.device_codename }}-tune.sh`.
+            > Included helpers & audit files: `config.diff` (`diffconfig` vs stock), `build-info.json`, `SHA256SUMS`, `check_device.sh`, and `${{ needs.build.outputs.tune_name || 'no tuning script' }}`.
           files: |
             dist/*.zip
             dist/SHA256SUMS

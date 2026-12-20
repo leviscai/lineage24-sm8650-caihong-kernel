@@ -50,12 +50,7 @@ esac
 ui_print " - Unpacking boot image..."
 split_boot;
 
-if [ -f "$SPLITIMG/ramdisk.cpio" ]; then
-  unpack_ramdisk;
-  write_boot;
-else
-  flash_boot;
-fi;
+flash_boot;
 
 ui_print " "
 ui_print " - Installed LineageOS 24+ SM8650 (caihong) Kernel"

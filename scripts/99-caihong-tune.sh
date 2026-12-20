@@ -2,6 +2,12 @@
 # Optional KernelSU service.d boot-time tuning script for GKI 6.1 UFS devices
 # Install: cp 99-caihong-tune.sh /data/adb/service.d/ && chmod 755 /data/adb/service.d/99-caihong-tune.sh
 
+log_warn() {
+  if command -v log >/dev/null 2>&1; then
+    log -p w -t caihong-tune "$1" 2>/dev/null || true
+  fi
+}
+
 # Wait for Android boot completion (bounded to 120s)
 WAIT_SECS=0
 while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
@@ -34,19 +40,24 @@ done
 TARGET_ZRAM_ALG="lz4"
 TARGET_ZRAM_BYTES=8589934592
 if command -v swapoff >/dev/null 2>&1 && command -v mkswap >/dev/null 2>&1 && command -v swapon >/dev/null 2>&1; then
-  if [ -w /sys/block/zram0/comp_algorithm ] && grep -q "$TARGET_ZRAM_ALG" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+  if [ -w /sys/block/zram0/comp_algorithm ] && grep -Eq "(^| |\[)${TARGET_ZRAM_ALG}(\]| |$)" /sys/block/zram0/comp_algorithm 2>/dev/null; then
     CUR_SIZE="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
     if ! grep -q "\[${TARGET_ZRAM_ALG}\]" /sys/block/zram0/comp_algorithm 2>/dev/null || [ "$CUR_SIZE" != "$TARGET_ZRAM_BYTES" ]; then
       swapoff /dev/block/zram0 2>/dev/null || true
       if ! grep -q '/zram0' /proc/swaps 2>/dev/null; then
         echo 1 > /sys/block/zram0/reset 2>/dev/null || true
-        echo "$TARGET_ZRAM_ALG" > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+        echo "$TARGET_ZRAM_ALG" > /sys/block/zram0/comp_algorithm 2>/dev/null || log_warn "Failed to set zram0 comp_algorithm=$TARGET_ZRAM_ALG"
         if ! echo "$TARGET_ZRAM_BYTES" > /sys/block/zram0/disksize 2>/dev/null; then
+          log_warn "Failed to set zram0 disksize=$TARGET_ZRAM_BYTES, restoring $CUR_SIZE"
           [ "${CUR_SIZE:-0}" -gt 0 ] 2>/dev/null && echo "$CUR_SIZE" > /sys/block/zram0/disksize 2>/dev/null || true
         fi
         if mkswap /dev/block/zram0 >/dev/null 2>&1; then
-          swapon /dev/block/zram0 >/dev/null 2>&1 || true
+          swapon /dev/block/zram0 >/dev/null 2>&1 || log_warn "swapon /dev/block/zram0 failed"
+        else
+          log_warn "mkswap /dev/block/zram0 failed"
         fi
+      else
+        log_warn "swapoff /dev/block/zram0 did not complete; keeping existing ZRAM"
       fi
     fi
   fi
@@ -72,8 +83,8 @@ fi
 [ -w /proc/sys/net/ipv4/tcp_slow_start_after_idle ] && echo 0 > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null
 [ -w /proc/sys/net/core/rmem_max ] && echo 8388608 > /proc/sys/net/core/rmem_max 2>/dev/null
 [ -w /proc/sys/net/core/wmem_max ] && echo 8388608 > /proc/sys/net/core/wmem_max 2>/dev/null
-[ -w /proc/sys/net/ipv4/tcp_rmem ] && echo "4096 1048576 8388608" > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null
-[ -w /proc/sys/net/ipv4/tcp_wmem ] && echo "4096 1048576 8388608" > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_rmem ] && echo "4096 131072 8388608" > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_wmem ] && echo "4096 65536 8388608" > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null
 
 # Container & desktop workload limits
 [ -w /proc/sys/fs/inotify/max_user_watches ] && echo 524288 > /proc/sys/fs/inotify/max_user_watches 2>/dev/null
@@ -84,15 +95,4 @@ fi
 [ -w /sys/kernel/mm/lru_gen/enabled ] && echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null
 [ -w /sys/kernel/mm/lru_gen/min_ttl_ms ] && echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null
 [ -w /sys/kernel/mm/transparent_hugepage/enabled ] && echo madvise > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null
-[ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null
-
-# Allow non-root apps (Winlator/Mobox) to open /dev/ntsync under SELinux Enforcing
-if [ -c /dev/ntsync ]; then
-  chmod 0666 /dev/ntsync 2>/dev/null || true
-  if [ -x /data/adb/ksud ]; then
-    /data/adb/ksud sepolicy patch "type ntsync_device dev_type" >/dev/null 2>&1 || true
-    if /data/adb/ksud sepolicy patch "allow untrusted_app_all ntsync_device chr_file { getattr open read write ioctl }" >/dev/null 2>&1; then
-      chcon u:object_r:ntsync_device:s0 /dev/ntsync 2>/dev/null || true
-    fi
-  fi
-fi
+[ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo defer > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null

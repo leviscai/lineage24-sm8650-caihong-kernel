@@ -44,9 +44,10 @@ rm -rf "$AK3_DIR/.git" "$AK3_DIR/.github" "$AK3_DIR/README.md"
 rm -rf "$DIST_DIR"
 DIST_DIR="$(abs_dir "$DIST_DIR")"
 
-DATE_TAG="$(date -u +%Y%m%d)"
+DATE_TAG="$(date -u -d "@${EPOCH}" +%Y%m%d 2>/dev/null || date -u +%Y%m%d)"
+SAFE_BRANCH="${LINEAGE_BRANCH//\//-}"
 SAFE_VER="$(echo "$KERNEL_RELEASE" | cut -d'-' -f1 | tr -dc '0-9.')"
-ZIP_NAME="AnyKernel3-${DEVICE_CODENAME}-${LINEAGE_BRANCH}-${SAFE_VER}-KernelSU-Droidspaces-${DATE_TAG}.zip"
+ZIP_NAME="AnyKernel3-${DEVICE_CODENAME}-${SAFE_BRANCH}-${SAFE_VER}-KernelSU-Droidspaces-${DATE_TAG}.zip"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
 # Normalize timestamps & file order for reproducible AnyKernel3 zip (-X strips UID/GID attrs)
@@ -62,6 +63,7 @@ cp "$REPO_ROOT/scripts/check_device.sh" "$DIST_DIR/check_device.sh"
 chmod +x "$DIST_DIR/check_device.sh"
 
 HELPER_FILES=("check_device.sh")
+TUNE_NAME=""
 TUNE_SRC="$REPO_ROOT/${TUNE_SCRIPT:-scripts/99-${DEVICE_CODENAME}-tune.sh}"
 if [ -f "$TUNE_SRC" ]; then
   TUNE_NAME="$(basename "$TUNE_SRC")"
@@ -88,7 +90,7 @@ if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "$
 fi
 
 export DEVICE_NAME DEVICE_CODENAME SOC_NAME LINEAGE_BRANCH KERNEL_RELEASE
-export ZIP_NAME ZIP_SHA256 IMAGE_SHA256 DIFF_SHA256 BUILT_AT_UTC RUN_URL EPOCH
+export ZIP_NAME ZIP_SHA256 IMAGE_SHA256 DIFF_SHA256 BUILT_AT_UTC RUN_URL EPOCH WORK_DIR
 
 python3 - "$DIST_DIR/build-info.json" <<'PYEOF'
 import json
@@ -101,6 +103,15 @@ def as_bool(val, default=False):
     if val is None:
         return default
     return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+patch_sha256 = {}
+sha_log = os.path.join(env("WORK_DIR", ""), "patch_sha256.tsv")
+if os.path.isfile(sha_log):
+    with open(sha_log, "r", encoding="utf-8", errors="replace") as pf:
+        for line in pf:
+            parts = line.strip().split("\t", 1)
+            if len(parts) == 2 and parts[0]:
+                patch_sha256[parts[0]] = parts[1]
 
 info = {
     "device": env("DEVICE_NAME", "OnePlus Pad 2"),
@@ -120,6 +131,7 @@ info = {
         "enable_o3": as_bool(env("ENABLE_O3"), False),
         "enable_ntsync": as_bool(env("ENABLE_NTSYNC"), True),
         "kabi_patch": env("KABI_PATCH", "unknown"),
+        "patch_sha256": patch_sha256,
         "source_date_epoch": int(env("EPOCH") or 0),
         "elapsed": env("BUILD_ELAPSED", "n/a"),
         "built_at_utc": env("BUILT_AT_UTC", ""),
@@ -158,3 +170,4 @@ meta_set "$META_FILE" ZIP_NAME "$ZIP_NAME"
 meta_set "$META_FILE" ZIP_PATH "$ZIP_PATH"
 meta_set "$META_FILE" ZIP_SHA256 "$ZIP_SHA256"
 meta_set "$META_FILE" IMAGE_SHA256 "$IMAGE_SHA256"
+meta_set "$META_FILE" TUNE_NAME "$TUNE_NAME"

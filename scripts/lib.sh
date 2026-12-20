@@ -118,19 +118,25 @@ apply_remote_patch() {
 
   tmp_patch="$(mktemp "${TMPDIR:-/tmp}/patch-XXXXXX.patch")"
   log "Downloading patch: $name"
-  if ! curl -fLSs --retry 3 --retry-delay 5 -o "$tmp_patch" "$url"; then
+  if ! curl -fLSs --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 5 -o "$tmp_patch" "$url"; then
     rm -f "$tmp_patch"
     die "Failed to download $name from $url"
   fi
 
+  local actual_sha
+  actual_sha="$(sha256sum "$tmp_patch" | awk '{print $1}')"
   if [ -n "$expected_sha" ]; then
-    local actual_sha
-    actual_sha="$(sha256sum "$tmp_patch" | awk '{print $1}')"
     if [ "$actual_sha" != "$expected_sha" ]; then
       rm -f "$tmp_patch"
       die "SHA256 mismatch for $name (expected $expected_sha, got $actual_sha)"
     fi
-    log "Verified SHA256 for $name."
+    log "Verified SHA256 for $name ($actual_sha)."
+  else
+    log "Patch $name SHA256: $actual_sha"
+  fi
+  if [ -n "${PATCH_SHA_LOG:-}" ]; then
+    printf '%s	%s
+' "$name" "$actual_sha" >> "$PATCH_SHA_LOG"
   fi
 
   local rc=0

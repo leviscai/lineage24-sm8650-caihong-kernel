@@ -30,7 +30,7 @@ Delivers **official KernelSU**, **full kABI-safe Droidspaces container support**
   - Full namespace & container stack: `SYSVIPC`, `POSIX_MQUEUE`, `IPC_NS`, `PID_NS`, `USER_NS`, `DEVTMPFS`, `MACVLAN`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_MATCH_ADDRTYPE`, UFW/Fail2Ban netfilter & `IP_SET` (`HASH_IP`, `HASH_NET`, `HASH_IPPORT`, `HASH_NETPORT`, `BITMAP_IP`), `TMPFS` POSIX ACL/xattr.
 
 ### Gaming & Synchronization
-- **NTSync (`/dev/ntsync`, optional):** Backported via [`WildKernels/kernel_patches`](https://github.com/WildKernels/kernel_patches) for Android 14 / 6.1 with standard root-only permissions in the kernel (`0600`; the optional `99-caihong-tune.sh` script opens it to `0666` for non-root Winlator/Mobox).
+- **NTSync (`/dev/ntsync`, optional):** Backported via [`WildKernels/kernel_patches`](https://github.com/WildKernels/kernel_patches) for Android 14 / 6.1 with strict root-only permissions (`0600`).
 
 ### Lean Mainline Linux 6.1 Extras (`config/extras.conf`)
 Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, and avoids any transitive stock `=m → =y` promotions (only the 3 explicitly requested USB-Serial/ACM drivers promote from `=m` to `=y`):
@@ -71,7 +71,7 @@ GKI 6.1 devices load prebuilt vendor modules from `vendor_dlkm`. Any change to c
    ```sh
    su -c sh check_device.sh
    ```
-5. *(Optional)* Install the bundled KernelSU boot-time tuning script (`kyber` I/O for UFS 3.1 + `read_ahead_kb=128` on `sd*`/`dm-*`, 8 GB `lz4` ZRAM, `vm.page-cluster=0`, `vm.dirty_background_bytes=64 MB` / `vm.dirty_bytes=256 MB`, `vm.watermark_boost_factor=0`, `sched_schedstats=0`, `uclamp` `top-app`/`camera-daemon` `latency_sensitive=1` with uncapped background, `BBR` + `fq` + 8 MB socket/TCP max buffers + `tcp_slow_start_after_idle=0`, `MGLRU`, `THP madvise`, inotify/mmap limits, `/dev/ntsync` `0666` for Winlator/Mobox — preserves stock `walt`, `vm.swappiness=100`, `vm.vfs_cache_pressure=100`, and `iostats=1`):
+5. *(Optional)* Install the bundled KernelSU boot-time tuning script (`kyber` I/O for UFS 3.1 + `read_ahead_kb=128` on `sd*`/`dm-*`, 8 GB `lz4` ZRAM, `vm.page-cluster=0`, `vm.dirty_background_bytes=64 MB` / `vm.dirty_bytes=256 MB`, `vm.watermark_boost_factor=0`, `sched_schedstats=0`, `uclamp` `top-app`/`camera-daemon` `latency_sensitive=1` with uncapped background, `BBR` + `fq` + 8 MB socket/TCP max buffers + `tcp_slow_start_after_idle=0`, `MGLRU`, `THP madvise` + `defer`, inotify/mmap limits — preserves stock `walt`, `vm.swappiness=100`, `vm.vfs_cache_pressure=100`, and `iostats=1`):
    ```sh
    su -c 'cp 99-caihong-tune.sh /data/adb/service.d/99-caihong-tune.sh && chmod 755 /data/adb/service.d/99-caihong-tune.sh'
    ```

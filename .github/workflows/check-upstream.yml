@@ -67,13 +67,10 @@ jobs:
 
           if LATEST_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" 2>/dev/null)"; then
             REL_TAG="$(printf '%s' "$LATEST_JSON" | jq -r '.tag_name // "none"')"
-            BUILD_INFO_URL="$(printf '%s' "$LATEST_JSON" | jq -r '.assets[] | select(.name == "build-info.json") | .browser_download_url' | head -n 1)"
-            if [ -n "$BUILD_INFO_URL" ]; then
-              if INFO="$(curl -fsSL "$BUILD_INFO_URL" 2>/dev/null)"; then
-                REL_KERNEL="$(printf '%s' "$INFO" | jq -r '.commits.kernel // "unknown"')"
-                REL_MODULES="$(printf '%s' "$INFO" | jq -r '.commits.modules // "unknown"')"
-                REL_KSU="$(printf '%s' "$INFO" | jq -r '.commits.kernelsu // "unknown"')"
-              fi
+            if [ "$REL_TAG" != "none" ] && INFO="$(gh release download "$REL_TAG" -p "build-info.json" -O - 2>/dev/null)"; then
+              REL_KERNEL="$(printf '%s' "$INFO" | jq -r '.commits.kernel // "unknown"')"
+              REL_MODULES="$(printf '%s' "$INFO" | jq -r '.commits.modules // "unknown"')"
+              REL_KSU="$(printf '%s' "$INFO" | jq -r '.commits.kernelsu // "unknown"')"
             fi
           fi
 

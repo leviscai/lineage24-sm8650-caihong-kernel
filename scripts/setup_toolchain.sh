@@ -37,12 +37,16 @@ TMP_STAGE="$(mktemp -d "$TOOLCHAIN_PARENT/.aosp-clang-stage-XXXXXX")"
 trap 'rm -rf "$TMP_ARCHIVE" "$TMP_STAGE"' EXIT
 
 DOWNLOADED=0
+CAND_IDX=0
+IS_PRIMARY=0
 for url in "${CANDIDATES[@]}"; do
   log "Trying: $url"
-  if curl -fLSs --retry 3 --retry-delay 5 -o "$TMP_ARCHIVE" "$url"; then
+  if curl -fLSs --connect-timeout 15 --max-time 600 --retry 3 --retry-delay 5 -o "$TMP_ARCHIVE" "$url"; then
     DOWNLOADED=1
+    [ "$CAND_IDX" -eq 0 ] && IS_PRIMARY=1
     break
   fi
+  CAND_IDX=$((CAND_IDX + 1))
   warn "Failed to fetch $url, trying next candidate..."
 done
 
@@ -51,6 +55,8 @@ done
 log "Extracting Clang into $TOOLCHAIN_DIR..."
 tar -xzf "$TMP_ARCHIVE" -C "$TMP_STAGE"
 [ -x "$TMP_STAGE/bin/clang" ] || die "clang binary not found after extraction."
+printf '%s
+' "$IS_PRIMARY" > "$TMP_STAGE/.clang_is_primary"
 
 rm -rf "$TOOLCHAIN_DIR"
 mv "$TMP_STAGE" "$TOOLCHAIN_DIR"

@@ -66,7 +66,9 @@ fi
 echo ""
 echo "[4] Droidspaces & kABI Guards (/proc/config.gz)"
 if [ -r /proc/config.gz ] && command -v zcat >/dev/null 2>&1; then
-  CFG_TMP="/dev/.kernel_cfg_$$"
+  CFG_TMP_DIR="/data/local/tmp"
+  [ -w "$CFG_TMP_DIR" ] || CFG_TMP_DIR="${TMPDIR:-/tmp}"
+  CFG_TMP="${CFG_TMP_DIR}/.kernel_cfg_$$"
   trap 'rm -f "$CFG_TMP"' EXIT INT TERM
   zcat /proc/config.gz > "$CFG_TMP" 2>/dev/null || true
   if [ -s "$CFG_TMP" ]; then
@@ -78,8 +80,8 @@ if [ -r /proc/config.gz ] && command -v zcat >/dev/null 2>&1; then
       fi
     done
     for bad in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_BRIDGE_NETFILTER CONFIG_NF_TABLES CONFIG_IPVLAN CONFIG_NET_L3_MASTER_DEV CONFIG_DEVTMPFS_MOUNT CONFIG_KSM; do
-      if grep -q "^${bad}=y$" "$CFG_TMP"; then
-        fail "Unsafe option enabled: $bad=y"
+      if grep -qE "^${bad}=[ym]$" "$CFG_TMP"; then
+        fail "Unsafe option enabled: $(grep -E "^${bad}=[ym]$" "$CFG_TMP" | head -n 1)"
       else
         ok "Guard: $bad disabled"
       fi
@@ -126,23 +128,38 @@ done
 # 7. Memory & ZRAM
 echo ""
 echo "[7] Memory & ZRAM"
+bytes_to_mb() {
+  val="$(cat "$1" 2>/dev/null | tr -dc '0-9')"
+  if [ -n "$val" ]; then
+    echo "$(( val / 1048576 ))"
+  else
+    echo "n/a"
+  fi
+}
 if [ -r /sys/kernel/mm/lru_gen/enabled ]; then
   MGLRU="$(cat /sys/kernel/mm/lru_gen/enabled)"
   TTL="$(cat /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null || echo 'n/a')"
-  ok "MGLRU enabled=$MGLRU (min_ttl_ms=$TTL)"
+  case "$MGLRU" in
+    0x0000|0|n|N) warn "MGLRU disabled ($MGLRU)" ;;
+    *)            ok "MGLRU enabled=$MGLRU (min_ttl_ms=$TTL)" ;;
+  esac
 else
   warn "MGLRU sysfs not found"
 fi
 if [ -r /sys/kernel/mm/transparent_hugepage/enabled ]; then
-  ok "THP: $(cat /sys/kernel/mm/transparent_hugepage/enabled)"
+  THP_VAL="$(cat /sys/kernel/mm/transparent_hugepage/enabled)"
+  case "$THP_VAL" in
+    *"[never]"*) warn "THP: $THP_VAL" ;;
+    *)           ok "THP: $THP_VAL" ;;
+  esac
 fi
 if [ -r /sys/block/zram0/comp_algorithm ]; then
   ZALG="$(cat /sys/block/zram0/comp_algorithm)"
-  ZMB="$(awk '{printf "%.0f", $1/1048576}' /sys/block/zram0/disksize 2>/dev/null || echo 'n/a')"
+  ZMB="$(bytes_to_mb /sys/block/zram0/disksize)"
   SWAP="$(cat /proc/sys/vm/swappiness 2>/dev/null || echo 'n/a')"
   PCLUSTER="$(cat /proc/sys/vm/page-cluster 2>/dev/null || echo 'n/a')"
-  DBG_MB="$(awk '{printf "%.0f", $1/1048576}' /proc/sys/vm/dirty_background_bytes 2>/dev/null || echo '0')"
-  DB_MB="$(awk '{printf "%.0f", $1/1048576}' /proc/sys/vm/dirty_bytes 2>/dev/null || echo '0')"
+  DBG_MB="$(bytes_to_mb /proc/sys/vm/dirty_background_bytes)"
+  DB_MB="$(bytes_to_mb /proc/sys/vm/dirty_bytes)"
   ok "ZRAM: ${ZMB}MB | alg: $ZALG | swappiness=$SWAP | page-cluster=$PCLUSTER"
   ok "VM dirty limits: background=${DBG_MB}MB | max=${DB_MB}MB"
 fi

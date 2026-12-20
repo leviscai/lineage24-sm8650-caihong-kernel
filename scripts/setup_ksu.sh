@@ -20,7 +20,7 @@ trap 'rm -f "$TMP_SETUP"' EXIT
 
 SETUP_URL="${KSU_RAW_BASE}/${KSU_REF}/kernel/setup.sh"
 log "Downloading official KernelSU setup.sh (ref: $KSU_REF)..."
-curl -fLSs --retry 3 --retry-delay 5 -o "$TMP_SETUP" "$SETUP_URL"
+curl -fLSs --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 5 -o "$TMP_SETUP" "$SETUP_URL"
 [ -s "$TMP_SETUP" ] || die "Downloaded KernelSU setup.sh is empty."
 
 pushd "$KERNEL_DIR" >/dev/null
