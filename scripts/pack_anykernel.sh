@@ -45,7 +45,7 @@ rm -rf "$DIST_DIR"
 DIST_DIR="$(abs_dir "$DIST_DIR")"
 
 DATE_TAG="$(date -u +%Y%m%d)"
-SAFE_VER="$(echo "$KERNEL_RELEASE" | cut -d'-' -f1)"
+SAFE_VER="$(echo "$KERNEL_RELEASE" | cut -d'-' -f1 | tr -dc '0-9.')"
 ZIP_NAME="AnyKernel3-${DEVICE_CODENAME}-${LINEAGE_BRANCH}-${SAFE_VER}-KernelSU-Droidspaces-${DATE_TAG}.zip"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
