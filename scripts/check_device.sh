@@ -31,11 +31,11 @@ if [ -r /proc/modules ]; then
 fi
 
 if command -v dmesg >/dev/null 2>&1; then
-  ABI_ERRS="$(dmesg 2>/dev/null | grep -iE 'disagrees about version of symbol|Unknown symbol|vermagic' | head -n 5 || true)"
+  ABI_ERRS="$(dmesg 2>/dev/null | grep -iE 'disagrees about version of symbol|Unknown symbol|vermagic|kcfi|cfi failure' | head -n 5 || true)"
   if [ -z "$ABI_ERRS" ]; then
-    ok "dmesg: zero module vermagic / symbol CRC errors"
+    ok "dmesg: zero module vermagic / symbol CRC / kCFI errors"
   else
-    fail "dmesg reports module ABI errors:"
+    fail "dmesg reports module ABI or kCFI errors:"
     printf "%s\n" "$ABI_ERRS"
   fi
 fi
@@ -76,11 +76,11 @@ if [ -r /proc/config.gz ] && command -v zcat >/dev/null 2>&1; then
         fail "$opt is NOT enabled"
       fi
     done
-    for bad in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_BRIDGE_NETFILTER CONFIG_KSM; do
+    for bad in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_BRIDGE_NETFILTER CONFIG_DEVTMPFS_MOUNT CONFIG_KSM; do
       if grep -q "^${bad}=y$" "$CFG_TMP"; then
-        fail "kABI-unsafe option enabled: $bad=y"
+        fail "Unsafe option enabled: $bad=y"
       else
-        ok "kABI guard: $bad disabled"
+        ok "Guard: $bad disabled"
       fi
     done
   else
@@ -100,6 +100,10 @@ TFO="$(cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null || echo 'n/a')"
 ECN="$(cat /proc/sys/net/ipv4/tcp_ecn 2>/dev/null || echo 'n/a')"
 [ "$TCP_CC" = "bbr" ] && ok "TCP congestion control: $TCP_CC" || warn "TCP congestion control: $TCP_CC"
 [ "$QDISC" = "fq" ] && ok "Default qdisc: $QDISC" || warn "Default qdisc: $QDISC"
+if command -v tc >/dev/null 2>&1 && [ -d /sys/class/net/wlan0 ]; then
+  WLAN_QDISC="$(tc qdisc show dev wlan0 2>/dev/null | head -n 1 || true)"
+  [ -n "$WLAN_QDISC" ] && ok "wlan0 qdisc: $WLAN_QDISC"
+fi
 ok "tcp_fastopen=$TFO | tcp_ecn=$ECN"
 
 # 6. Storage & I/O Scheduler

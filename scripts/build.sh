@@ -3,9 +3,9 @@
 # Modern Fast-Build Script for LineageOS 24+ SM8650 (OnePlus Pad 2 / caihong)
 # Features:
 #   - Parallel shallow clone of kernel & modules with optional commit pinning
-#   - Deterministic KBUILD_BUILD_* metadata + tuned ccache + ThinLTO cache
-#   - Optional -O3 optimization + ThinLTO / Full LTO / No-LTO modes
-#   - Fail-fast pahole (BTF), .config & kABI guard before compilation starts
+#   - Deterministic SOURCE_DATE_EPOCH / KBUILD_BUILD_* metadata + ccache + ThinLTO
+#   - Baseline .config.base diffconfig + silent =m fallback & =m->=y regression audit
+#   - Fail-fast pahole (BTF), .config & kABI/Android guard before compilation starts
 #   - Official KernelSU (tiann/KernelSU) + Droidspaces + Extras + NTSync
 # ==============================================================================
 set -euo pipefail
@@ -80,7 +80,38 @@ MODULES_COMMIT="$(git -C "$MODULES_DIR" rev-parse HEAD)"
 echo "[source] Kernel commit:  $KERNEL_COMMIT"
 echo "[source] Modules commit: $MODULES_COMMIT"
 
-# 3. Clean kernel version string (remove -dirty & disable LOCALVERSION_AUTO)
+# Deterministic build environment (UTC locale, reproducible timestamps & archives)
+export LC_ALL=C
+export TZ=UTC
+export SOURCE_DATE_EPOCH
+SOURCE_DATE_EPOCH="$(git -C "$KERNEL_DIR" log -1 --format=%ct)"
+export KBUILD_BUILD_TIMESTAMP
+KBUILD_BUILD_TIMESTAMP="$(git -C "$KERNEL_DIR" log -1 --format=%cd --date=format-local:'%a %b %d %T %z %Y')"
+export KBUILD_BUILD_USER="build-user"
+export KBUILD_BUILD_HOST="build-host"
+export KBUILD_BUILD_VERSION=1
+export ZERO_AR_DATE=1
+
+MAKE_ARGS=(
+  -C "$KERNEL_DIR"
+  O="$OUT_DIR"
+  ARCH=arm64
+  LLVM=1
+  LLVM_IAS=1
+  CROSS_COMPILE=aarch64-linux-gnu-
+  DEPMOD=depmod
+)
+
+# Build exact LineageOS SM8650 Oplus defconfig target list
+DEFCONFIG_TARGETS=("gki_defconfig")
+if [ -f "$KERNEL_DIR/arch/arm64/configs/vendor/pineapple_GKI.config" ]; then
+  DEFCONFIG_TARGETS+=("vendor/pineapple_GKI.config")
+fi
+if [ -f "$KERNEL_DIR/arch/arm64/configs/vendor/oplus/pineapple_GKI.config" ]; then
+  DEFCONFIG_TARGETS+=("vendor/oplus/pineapple_GKI.config")
+fi
+
+# 3. Clean kernel version string & capture unmodified stock baseline .config.base
 DEFCONFIG="$KERNEL_DIR/arch/arm64/configs/gki_defconfig"
 if [ -f "$KERNEL_DIR/scripts/setlocalversion" ]; then
   sed -i 's/-dirty//g' "$KERNEL_DIR/scripts/setlocalversion"
@@ -88,6 +119,10 @@ fi
 if grep -qE "^CONFIG_LOCALVERSION_AUTO=y$" "$DEFCONFIG"; then
   sed -i 's/^CONFIG_LOCALVERSION_AUTO=y$/# CONFIG_LOCALVERSION_AUTO is not set/' "$DEFCONFIG"
 fi
+
+echo "[build] Capturing stock baseline config.base from: ${DEFCONFIG_TARGETS[*]}"
+make "${MAKE_ARGS[@]}" "${DEFCONFIG_TARGETS[@]}"
+cp "$OUT_DIR/.config" "$WORK_DIR/config.base"
 
 # 4. Apply Droidspaces kABI patch + all ABI-safe GKI options
 KABI_PATCH="$KABI_PATCH" "$SCRIPT_DIR/apply_droidspaces.sh" "$KERNEL_DIR" "$REPO_ROOT/config/droidspaces.conf"
@@ -129,12 +164,7 @@ else
   fi
 fi
 
-# 8. Deterministic build metadata (maximizes ccache hits across CI runs) & -O3
-export KBUILD_BUILD_TIMESTAMP
-KBUILD_BUILD_TIMESTAMP="$(git -C "$KERNEL_DIR" log -1 --format=%cd --date=format-local:'%a %b %d %T %z %Y')"
-export KBUILD_BUILD_USER="build-user"
-export KBUILD_BUILD_HOST="build-host"
-
+# 8. Compiler optimization flags, ccache & ThinLTO cache wrapper
 if [ "$ENABLE_O3" = "1" ] || [ "$ENABLE_O3" = "true" ]; then
   echo "[build] Compiler optimization: -O3 (via KCFLAGS)"
   export KCFLAGS="-O3 -w"
@@ -143,17 +173,6 @@ else
   export KCFLAGS="-w"
 fi
 
-MAKE_ARGS=(
-  -C "$KERNEL_DIR"
-  O="$OUT_DIR"
-  ARCH=arm64
-  LLVM=1
-  LLVM_IAS=1
-  CROSS_COMPILE=aarch64-linux-gnu-
-  DEPMOD=depmod
-)
-
-# Tuned ccache settings for maximum hit rate across GitHub Actions runs
 if [ "$USE_CCACHE" = "1" ] && command -v ccache >/dev/null 2>&1; then
   export CCACHE_BASEDIR="$WORK_DIR"
   export CCACHE_NOHASHDIR=1
@@ -164,7 +183,6 @@ if [ "$USE_CCACHE" = "1" ] && command -v ccache >/dev/null 2>&1; then
   ccache -z || true
 fi
 
-# ThinLTO linker cache wrapper (accelerates vmlinux link on repeat builds)
 if [ "$LTO_MODE" = "thin" ]; then
   mkdir -p "$THINLTO_CACHE_DIR"
   LD_WRAPPER="$WORK_DIR/ld-thinlto-wrapper.sh"
@@ -184,19 +202,16 @@ EOF
   MAKE_ARGS+=(LD="$LD_WRAPPER")
 fi
 
-# Build exact LineageOS SM8650 Oplus defconfig target list
-DEFCONFIG_TARGETS=("gki_defconfig")
-if [ -f "$KERNEL_DIR/arch/arm64/configs/vendor/pineapple_GKI.config" ]; then
-  DEFCONFIG_TARGETS+=("vendor/pineapple_GKI.config")
-fi
-if [ -f "$KERNEL_DIR/arch/arm64/configs/vendor/oplus/pineapple_GKI.config" ]; then
-  DEFCONFIG_TARGETS+=("vendor/oplus/pineapple_GKI.config")
-fi
-
-echo "[build] Generating .config from: ${DEFCONFIG_TARGETS[*]}"
+echo "[build] Generating final .config from: ${DEFCONFIG_TARGETS[*]}"
 make "${MAKE_ARGS[@]}" "${DEFCONFIG_TARGETS[@]}"
 
-# 9. Fail-fast host tool (pahole), config & kABI verification BEFORE compilation
+# Generate diffconfig against stock baseline
+if [ -f "$KERNEL_DIR/scripts/diffconfig" ]; then
+  python3 "$KERNEL_DIR/scripts/diffconfig" "$WORK_DIR/config.base" "$OUT_DIR/.config" > "$WORK_DIR/config.diff" || true
+  echo "[build] Saved diffconfig ($(wc -l < "$WORK_DIR/config.diff") lines) to $WORK_DIR/config.diff"
+fi
+
+# 9. Fail-fast host tool (pahole), config, =m fallback & kABI verification BEFORE compilation
 echo "[build] Running fail-fast pahole, config & kABI verification..."
 
 if grep -qE "^CONFIG_DEBUG_INFO_BTF=y$" "$OUT_DIR/.config"; then
@@ -227,11 +242,14 @@ fi
 
 EXTRA_FLAGS=(
   CONFIG_TCP_CONG_BBR CONFIG_TCP_CONG_WESTWOOD CONFIG_NET_SCH_FQ CONFIG_NET_SCH_FQ_CODEL
-  CONFIG_NET_SCH_CAKE CONFIG_IP_NF_TARGET_TTL CONFIG_WIREGUARD
-  CONFIG_MQ_IOSCHED_KYBER CONFIG_IOSCHED_BFQ CONFIG_USB_UAS
-  CONFIG_NF_TABLES CONFIG_FHANDLE CONFIG_BINFMT_MISC CONFIG_BLK_DEV_NBD
-  CONFIG_NTFS3_FS CONFIG_BTRFS_FS CONFIG_XFS_FS CONFIG_EXFAT_FS CONFIG_SQUASHFS
-  CONFIG_CIFS CONFIG_NFS_V4 CONFIG_UHID CONFIG_INPUT_UINPUT
+  CONFIG_NET_SCH_CAKE CONFIG_IP_NF_TARGET_TTL CONFIG_WIREGUARD CONFIG_VXLAN CONFIG_IPVLAN
+  CONFIG_NF_TABLES CONFIG_NFT_TPROXY CONFIG_NFT_SOCKET CONFIG_NFT_FIB_INET
+  CONFIG_FHANDLE CONFIG_BINFMT_MISC CONFIG_MQ_IOSCHED_KYBER CONFIG_IOSCHED_BFQ
+  CONFIG_USB_UAS CONFIG_BLK_DEV_NBD CONFIG_BLK_DEV_SR
+  CONFIG_NLS_UTF8 CONFIG_NTFS3_FS CONFIG_BTRFS_FS CONFIG_XFS_FS CONFIG_EXFAT_FS
+  CONFIG_SQUASHFS CONFIG_AUTOFS_FS CONFIG_CIFS CONFIG_NFS_V4_2
+  CONFIG_CRYPTO_BLAKE2B CONFIG_CRYPTO_USER_API_SKCIPHER
+  CONFIG_UHID CONFIG_INPUT_UINPUT
   CONFIG_LRU_GEN CONFIG_TRANSPARENT_HUGEPAGE CONFIG_DAMON_RECLAIM
 )
 
@@ -250,16 +268,66 @@ for flag in "${EXTRA_FLAGS[@]}"; do
   if grep -qE "^${flag}=y$" "$OUT_DIR/.config"; then
     echo "  [OK] $flag=y"
     echo "| \`${flag}\` | ✅ enabled |" >> "$SUMMARY_MD"
+  elif grep -qE "^${flag}=m$" "$OUT_DIR/.config"; then
+    echo "  [WARN] Optional extra resolved to =m (ignored in boot-only AnyKernel3): $flag"
+    echo "| \`${flag}\` | ⚠️ resolved to \`=m\` |" >> "$SUMMARY_MD"
   else
     echo "  [WARN] Optional extra not set: $flag"
     echo "| \`${flag}\` | ⚠️ not set |" >> "$SUMMARY_MD"
   fi
 done
 
-# Hard kABI safety guard: abort immediately if kABI-breaking options turned on
-for bad_flag in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_BRIDGE_NETFILTER; do
+# Audit all requested options for silent =m fallbacks and unexpected stock =m -> =y flips
+python3 - "$WORK_DIR/config.base" "$OUT_DIR/.config" "$REPO_ROOT/config/droidspaces.conf" "$REPO_ROOT/config/extras.conf" "$SUMMARY_MD" <<'PYEOF'
+import re
+import sys
+
+base_path, final_path, ds_path, ex_path, summary_path = sys.argv[1:6]
+
+def parse_cfg(path):
+    res = {}
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            m = re.match(r"^(CONFIG_[A-Za-z0-9_]+)=(.+)$", line)
+            if m:
+                res[m.group(1)] = m.group(2)
+    return res
+
+base_cfg = parse_cfg(base_path)
+final_cfg = parse_cfg(final_path)
+ds_req = parse_cfg(ds_path)
+ex_req = parse_cfg(ex_path)
+
+ds_mod = sorted(k for k, v in ds_req.items() if v == "y" and final_cfg.get(k) == "m")
+ex_mod = sorted(k for k, v in ex_req.items() if v == "y" and final_cfg.get(k) == "m")
+ex_missing = sorted(k for k, v in ex_req.items() if v == "y" and k not in final_cfg)
+
+requested_y = {k for k, v in {**ds_req, **ex_req}.items() if v == "y"}
+m_to_y_all = sorted(k for k, v in base_cfg.items() if v == "m" and final_cfg.get(k) == "y")
+m_to_y_unexpected = [k for k in m_to_y_all if k not in requested_y]
+
+with open(summary_path, "a", encoding="utf-8") as sf:
+    if ds_mod:
+        print(f"[build] ERROR: Droidspaces options resolved to =m: {', '.join(ds_mod)}", file=sys.stderr)
+        sf.write(f"\n> ❌ **Droidspaces `=m` fallback:** `{'`, `'.join(ds_mod)}`\n")
+        sys.exit(1)
+    if ex_mod:
+        print(f"[build] WARN: Extras options resolved to =m (unused in boot-only Image): {', '.join(ex_mod)}")
+        sf.write(f"\n> ⚠️ **Extras resolved to `=m`:** `{'`, `'.join(ex_mod)}`\n")
+    if ex_missing:
+        print(f"[build] WARN: Extras options not enabled after defconfig: {', '.join(ex_missing)}")
+    if m_to_y_unexpected:
+        print(f"[build] WARN: Stock =m options promoted to =y (check system_dlkm impact): {', '.join(m_to_y_unexpected)}")
+        sf.write(f"\n> ℹ️ **Stock `=m` → `=y` promotions ({len(m_to_y_unexpected)}):** `{'`, `'.join(m_to_y_unexpected[:20])}`\n")
+    else:
+        print("[build] OK: Zero unexpected stock =m -> =y promotions.")
+PYEOF
+
+# Hard kABI & Android safety guard: abort immediately if dangerous options turned on
+for bad_flag in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_BRIDGE_NETFILTER CONFIG_DEVTMPFS_MOUNT; do
   if grep -qE "^${bad_flag}=y$" "$OUT_DIR/.config"; then
-    echo "[build] ERROR: $bad_flag=y detected! Aborting to prevent GKI kABI bootloop." >&2
+    echo "[build] ERROR: $bad_flag=y detected! Aborting to prevent GKI kABI bootloop or Android /dev breakage." >&2
     exit 1
   fi
 done
@@ -308,6 +376,7 @@ CLANG_VERSION="${CLANG_VERSION}"
 ENABLE_NTSYNC="${ENABLE_NTSYNC}"
 LTO_MODE="${LTO_MODE}"
 ENABLE_O3="${ENABLE_O3}"
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}"
 BUILD_ELAPSED="${BUILD_ELAPSED_MIN}"
 CCACHE_SUMMARY="${CCACHE_SUMMARY}"
 EOF

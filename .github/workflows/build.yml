@@ -52,7 +52,7 @@ on:
         required: false
         default: true
       create_release:
-        description: "Publish AnyKernel3 zip, build-info.json & SHA256SUMS to GitHub Releases"
+        description: "Publish AnyKernel3 zip, config.diff, build-info.json & SHA256SUMS to GitHub Releases"
         type: boolean
         required: false
         default: true
@@ -61,13 +61,27 @@ concurrency:
   group: build-${{ inputs.lineage_branch }}
   cancel-in-progress: false
 
+# Least-privilege default: compilation job has read-only repository access.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Build caihong (${{ inputs.lineage_branch }} | KernelSU)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    outputs:
+      kernel_release: ${{ steps.meta.outputs.kernel_release }}
+      kernel_commit: ${{ steps.meta.outputs.kernel_commit }}
+      modules_commit: ${{ steps.meta.outputs.modules_commit }}
+      ksu_commit: ${{ steps.meta.outputs.ksu_commit }}
+      kmi_status: ${{ steps.meta.outputs.kmi_status }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
+      build_elapsed: ${{ steps.meta.outputs.build_elapsed }}
+      sha256: ${{ steps.meta.outputs.sha256 }}
+      image_sha256: ${{ steps.meta.outputs.image_sha256 }}
 
     env:
       LINEAGE_BRANCH: ${{ inputs.lineage_branch }}
@@ -85,7 +99,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Free disk space on runner
         run: |
@@ -101,7 +115,6 @@ jobs:
           sudo swapoff -a || true
           sudo rm -f /swapfile /mnt/swapfile || true
 
-          # 1. High-priority ZRAM (zstd, 24G) for fast in-RAM compression
           if sudo modprobe zram num_devices=1 2>/dev/null || [ -d /sys/block/zram0 ]; then
             echo 1 | sudo tee /sys/block/zram0/reset >/dev/null 2>&1 || true
             if grep -q "zstd" /sys/block/zram0/comp_algorithm 2>/dev/null; then
@@ -117,7 +130,6 @@ jobs:
             echo "[mem] zram module unavailable on this runner kernel, using NVMe swapfile only."
           fi
 
-          # 2. Low-priority NVMe swapfile safety net (dynamically sized up to 32G)
           AVAIL_GB="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
           if [ "$AVAIL_GB" -ge 65 ]; then
             SWAP_GB=32
@@ -134,7 +146,6 @@ jobs:
           sudo mkswap /swapfile >/dev/null
           sudo swapon -p 10 /swapfile
 
-          # 3. Tune runner VM parameters for ZRAM + Full LTO linking
           sudo sysctl -w vm.swappiness=100 vm.page-cluster=0 vm.vfs_cache_pressure=200 >/dev/null
 
           free -h
@@ -150,27 +161,28 @@ jobs:
           pahole --version
 
       - name: Restore AOSP Clang toolchain cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: work/toolchain
-          key: aosp-clang-sm8650-v1
+          key: aosp-clang-sm8650-${{ hashFiles('scripts/setup_toolchain.sh') }}
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .ccache
-          key: ccache-sm8650-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-${{ github.run_id }}
+          key: ccache-sm8650-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-${{ inputs.enable_o3 }}-${{ hashFiles('config/*.conf', 'scripts/setup_toolchain.sh') }}-${{ github.run_id }}
           restore-keys: |
+            ccache-sm8650-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-${{ inputs.enable_o3 }}-${{ hashFiles('config/*.conf', 'scripts/setup_toolchain.sh') }}-
             ccache-sm8650-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-
-            ccache-sm8650-${{ inputs.lineage_branch }}-
 
       - name: Restore ThinLTO cache
         if: ${{ inputs.lto_mode == 'thin' }}
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .thinlto-cache
-          key: thinlto-sm8650-${{ inputs.lineage_branch }}-${{ github.run_id }}
+          key: thinlto-sm8650-${{ inputs.lineage_branch }}-${{ inputs.enable_o3 }}-${{ hashFiles('config/*.conf', 'scripts/setup_toolchain.sh') }}-${{ github.run_id }}
           restore-keys: |
+            thinlto-sm8650-${{ inputs.lineage_branch }}-${{ inputs.enable_o3 }}-${{ hashFiles('config/*.conf', 'scripts/setup_toolchain.sh') }}-
             thinlto-sm8650-${{ inputs.lineage_branch }}-
 
       - name: Show selected build configuration
@@ -180,7 +192,7 @@ jobs:
           echo "KernelSU:       Official tiann/KernelSU (ref: ${KSU_REF})"
           echo "Droidspaces:    All GKI 6.1 ABI-safe options + ${KABI_PATCH}"
           echo "NTSync:         ${ENABLE_NTSYNC} (root-only /dev/ntsync)"
-          echo "Extras:         BBRv1+FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, VXLAN, FHANDLE, Kyber/BFQ, NTFS3/Btrfs/exFAT/SquashFS/ISO9660/UDF, CIFS/NFSv4, UASP, UHID/UINPUT, MGLRU, THP(madvise), DAMON, USB-Eth/Serial/Gamepads"
+          echo "Extras:         BBRv1+FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, VXLAN/IPVLAN/GRE/IPIP/GENEVE, full nftables+TPROXY/FIB, FHANDLE/BINFMT_MISC, Kyber/BFQ, NTFS3/Btrfs/XFS/exFAT/SquashFS/ISO9660/UDF/AutoFS+NLS, CIFS/NFSv4.2, Crypto/AF_ALG, UASP/NBD/SR, UHID/UINPUT, MGLRU, THP(madvise), DAMON, USB-Eth/Serial/Gamepads/HID"
           echo "LTO mode:       ${LTO_MODE} | -O3: ${ENABLE_O3}"
 
       - name: Build kernel Image
@@ -188,10 +200,10 @@ jobs:
           chmod +x scripts/*.sh
           ./scripts/build.sh
 
-      - name: Verify KMI, vermagic & symbol CRCs
+      - name: Verify KMI, vermagic, BTF & symbol CRCs
         run: ./scripts/verify_kmi.sh
 
-      - name: Package AnyKernel3 zip & build metadata
+      - name: Package reproducible AnyKernel3 zip & build metadata
         run: ./scripts/pack_anykernel.sh
 
       - name: Export build metadata
@@ -208,6 +220,7 @@ jobs:
           echo "build_elapsed=${BUILD_ELAPSED}" >> "$GITHUB_OUTPUT"
           echo "ccache_summary=${CCACHE_SUMMARY}" >> "$GITHUB_OUTPUT"
           echo "sha256=${ZIP_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "image_sha256=${IMAGE_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Write GitHub Step Summary
         if: always()
@@ -217,15 +230,16 @@ jobs:
             echo ""
             echo "- **Kernel Release:** \`${{ steps.meta.outputs.kernel_release || 'failed' }}\`"
             echo "- **Source Commits:** kernel \`${{ steps.meta.outputs.kernel_commit || 'n/a' }}\` | modules \`${{ steps.meta.outputs.modules_commit || 'n/a' }}\` | KernelSU \`${{ steps.meta.outputs.ksu_commit || 'n/a' }}\`"
-            echo "- **KMI / Vermagic Check:** \`${{ steps.meta.outputs.kmi_status || 'n/a' }}\`"
+            echo "- **KMI / Vermagic / BTF Check:** \`${{ steps.meta.outputs.kmi_status || 'n/a' }}\`"
             echo "- **Build Time:** \`${{ steps.meta.outputs.build_elapsed || 'n/a' }}\`"
             echo "- **LTO Mode:** \`${{ inputs.lto_mode }}\` | **-O3:** \`${{ inputs.enable_o3 }}\`"
             echo "- **ccache:** \`${{ steps.meta.outputs.ccache_summary || 'n/a' }}\`"
             echo "- **AnyKernel3 ZIP:** \`${{ steps.meta.outputs.zip_name || 'n/a' }}\`"
-            echo "- **SHA256:** \`${{ steps.meta.outputs.sha256 || 'n/a' }}\`"
+            echo "- **ZIP SHA256:** \`${{ steps.meta.outputs.sha256 || 'n/a' }}\`"
+            echo "- **Image SHA256:** \`${{ steps.meta.outputs.image_sha256 || 'n/a' }}\`"
             echo ""
             if [ -f work/kmi_report.md ]; then
-              echo "### KMI & Vermagic Verification"
+              echo "### KMI, Vermagic & BTF Verification"
               echo ""
               cat work/kmi_report.md
               echo ""
@@ -238,7 +252,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.meta.outputs.zip_name }}
           path: |
@@ -246,34 +260,52 @@ jobs:
             dist/*.sha256
             dist/SHA256SUMS
             dist/build-info.json
+            dist/config.diff
             dist/check_device.sh
             dist/99-caihong-tune.sh
+          if-no-files-found: error
           retention-days: 30
 
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: ${{ inputs.create_release }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.zip_name }}
+          path: dist
+
       - name: Publish GitHub Release
-        if: ${{ inputs.create_release }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: caihong-${{ inputs.lineage_branch }}-${{ github.run_number }}
-          name: "OnePlus Pad 2 (caihong) | ${{ steps.meta.outputs.kernel_release }} | KernelSU + Droidspaces"
+          name: "OnePlus Pad 2 (caihong) | ${{ needs.build.outputs.kernel_release }} | KernelSU + Droidspaces"
           body: |
             ### LineageOS 24+ SM8650 (OnePlus Pad 2 / `caihong`)
-            - **Kernel Release:** `${{ steps.meta.outputs.kernel_release }}`
-            - **LineageOS Branch:** `${{ inputs.lineage_branch }}` (kernel `${{ steps.meta.outputs.kernel_commit }}`, modules `${{ steps.meta.outputs.modules_commit }}`)
-            - **KernelSU:** Official `tiann/KernelSU` (`${{ inputs.ksu_ref }}` @ `${{ steps.meta.outputs.ksu_commit }}`)
-            - **KMI / Vermagic Check:** `${{ steps.meta.outputs.kmi_status }}`
+            - **Kernel Release:** `${{ needs.build.outputs.kernel_release }}`
+            - **LineageOS Branch:** `${{ inputs.lineage_branch }}` (kernel `${{ needs.build.outputs.kernel_commit }}`, modules `${{ needs.build.outputs.modules_commit }}`)
+            - **KernelSU:** Official `tiann/KernelSU` (`${{ inputs.ksu_ref }}` @ `${{ needs.build.outputs.ksu_commit }}`)
+            - **KMI / Vermagic / BTF Check:** `${{ needs.build.outputs.kmi_status }}`
             - **Droidspaces:** All GKI 6.1 ABI-safe options + kABI patch (`${{ inputs.kabi_patch }}`)
             - **NTSync (root-only):** `${{ inputs.enable_ntsync }}`
-            - **Extras (kABI-safe):** BBRv1 + FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL Target, WireGuard, VXLAN, FHANDLE, Kyber/BFQ, NTFS3/Btrfs/exFAT/SquashFS/ISO9660/UDF, CIFS/NFSv4, UASP, UHID/UINPUT, MGLRU, THP (madvise), DAMON, USB-Ethernet/Serial & Gamepads
-            - **LTO:** `${{ inputs.lto_mode }}` | **-O3:** `${{ inputs.enable_o3 }}` | **Build Time:** `${{ steps.meta.outputs.build_elapsed }}`
-            - **SHA256:** `${{ steps.meta.outputs.sha256 }}`
+            - **Extras (kABI-safe):** BBRv1 + FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, VXLAN/IPVLAN/GRE/IPIP/GENEVE, full `nftables` (+TPROXY/SOCKET/FIB), FHANDLE, BINFMT_MISC, Kyber/BFQ, NTFS3/Btrfs/XFS/exFAT/SquashFS/ISO9660/UDF/AutoFS + NLS + POSIX ACLs, CIFS/NFSv4.2, VeraCrypt/Btrfs Crypto + `AF_ALG`, UASP/NBD/SR, UHID/UINPUT, MGLRU, THP (`madvise`), DAMON, USB-Ethernet/Serial/Gamepads & HID
+            - **LTO:** `${{ inputs.lto_mode }}` | **-O3:** `${{ inputs.enable_o3 }}` | **Build Time:** `${{ needs.build.outputs.build_elapsed }}`
+            - **ZIP SHA256:** `${{ needs.build.outputs.sha256 }}`
+            - **Image SHA256:** `${{ needs.build.outputs.image_sha256 }}`
 
             > Flash via **Kernel Flasher / Horizon Kernel Flasher** or recovery over LineageOS 24+. Always back up your current `boot` partition first.
-            > Optional helpers included: `check_device.sh` (post-flash verification) and `99-caihong-tune.sh` (KernelSU `/data/adb/service.d/` boot tuning script).
+            > Included helpers & audit files: `config.diff` (`diffconfig` vs stock), `build-info.json`, `SHA256SUMS`, `check_device.sh`, and `99-caihong-tune.sh`.
           files: |
             dist/*.zip
             dist/*.sha256
             dist/SHA256SUMS
             dist/build-info.json
+            dist/config.diff
             dist/check_device.sh
             dist/99-caihong-tune.sh

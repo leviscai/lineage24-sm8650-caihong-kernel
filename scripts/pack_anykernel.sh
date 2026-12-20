@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Packages the compiled GKI 6.1 Image into a flashable AnyKernel3 zip,
-# generates build-info.json, bundles helper scripts, and writes SHA256SUMS.
+# Packages the compiled GKI 6.1 Image into a reproducible AnyKernel3 zip,
+# generates build-info.json, bundles helper scripts & config.diff, and writes SHA256SUMS.
 # ==============================================================================
 set -euo pipefail
+
+export LC_ALL=C
+export TZ=UTC
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -18,6 +21,7 @@ fi
 IMAGE_PATH="${IMAGE_PATH:?IMAGE_PATH is not set. Run scripts/build.sh first.}"
 KERNEL_RELEASE="${KERNEL_RELEASE:-6.1-sm8650}"
 LINEAGE_BRANCH="${LINEAGE_BRANCH:-lineage-24.0}"
+EPOCH="${SOURCE_DATE_EPOCH:-$(date -u +%s)}"
 
 if [ ! -f "$IMAGE_PATH" ]; then
   echo "[pack] ERROR: Image not found at $IMAGE_PATH" >&2
@@ -45,18 +49,31 @@ SAFE_VER="$(echo "$KERNEL_RELEASE" | cut -d'-' -f1)"
 ZIP_NAME="AnyKernel3-caihong-${LINEAGE_BRANCH}-${SAFE_VER}-KernelSU-Droidspaces-${DATE_TAG}.zip"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
-echo "[pack] Creating $ZIP_PATH..."
+# Normalize timestamps & file order for reproducible AnyKernel3 zip (-X strips extra UID/GID attrs)
+echo "[pack] Creating reproducible $ZIP_PATH (SOURCE_DATE_EPOCH=$EPOCH)..."
+find "$AK3_DIR" -exec touch -h -d "@${EPOCH}" {} +
 pushd "$AK3_DIR" >/dev/null
-zip -r9 "$ZIP_PATH" . -x '*.git*' 'README.md' '*placeholder'
+find . -type f ! -path '*/.git*' ! -name 'README.md' ! -name '*placeholder' \
+  | sed 's|^\./||' | LC_ALL=C sort | zip -9 -X -@ "$ZIP_PATH"
 popd >/dev/null
 
-# Copy post-flash verification & KernelSU boot tuning helpers into dist/
+# Copy post-flash verification, KernelSU boot tuning helpers & config.diff into dist/
 cp "$REPO_ROOT/scripts/check_device.sh" "$DIST_DIR/check_device.sh"
 cp "$REPO_ROOT/scripts/99-caihong-tune.sh" "$DIST_DIR/99-caihong-tune.sh"
 chmod +x "$DIST_DIR/check_device.sh" "$DIST_DIR/99-caihong-tune.sh"
 
+DIFF_FILES=()
+if [ -f "$WORK_DIR/config.diff" ]; then
+  cp "$WORK_DIR/config.diff" "$DIST_DIR/config.diff"
+  DIFF_FILES+=("config.diff")
+fi
+
 ZIP_SHA256="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
 IMAGE_SHA256="$(sha256sum "$IMAGE_PATH" | awk '{print $1}')"
+DIFF_SHA256=""
+if [ -f "$DIST_DIR/config.diff" ]; then
+  DIFF_SHA256="$(sha256sum "$DIST_DIR/config.diff" | awk '{print $1}')"
+fi
 BUILT_AT_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RUN_URL=""
 if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
@@ -87,6 +104,7 @@ info = {
         "enable_o3": "${ENABLE_O3:-true}",
         "enable_ntsync": "${ENABLE_NTSYNC:-true}",
         "kabi_patch": "${KABI_PATCH:-unknown}",
+        "source_date_epoch": int("${EPOCH}"),
         "elapsed": "${BUILD_ELAPSED:-n/a}",
         "built_at_utc": "${BUILT_AT_UTC}",
         "workflow_run_url": "${RUN_URL}",
@@ -95,11 +113,13 @@ info = {
         "status": "${KMI_CHECK_STATUS:-not_run}",
         "exported_symbols": int("${KMI_EXPORTED_SYMBOLS:-0}"),
         "vermagic_clean": "${KMI_VERMAGIC_CLEAN:-true}" == "true",
+        "btf_present": "${KMI_BTF_PRESENT:-false}" == "true",
     },
     "artifacts": {
         "zip_name": "${ZIP_NAME}",
         "zip_sha256": "${ZIP_SHA256}",
         "image_sha256": "${IMAGE_SHA256}",
+        "config_diff_sha256": "${DIFF_SHA256}",
     },
 }
 
@@ -110,7 +130,7 @@ PYEOF
 
 pushd "$DIST_DIR" >/dev/null
 sha256sum "$ZIP_NAME" > "${ZIP_NAME}.sha256"
-sha256sum "$ZIP_NAME" "build-info.json" "check_device.sh" "99-caihong-tune.sh" > "SHA256SUMS"
+sha256sum "$ZIP_NAME" "build-info.json" "check_device.sh" "99-caihong-tune.sh" "${DIFF_FILES[@]}" > "SHA256SUMS"
 popd >/dev/null
 
 echo "[pack] Done!"
@@ -121,4 +141,5 @@ cat >> "$WORK_DIR/build_meta.env" <<EOF
 ZIP_NAME="${ZIP_NAME}"
 ZIP_PATH="${ZIP_PATH}"
 ZIP_SHA256="${ZIP_SHA256}"
+IMAGE_SHA256="${IMAGE_SHA256}"
 EOF

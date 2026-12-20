@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Post-build KMI / vermagic / symbol CRC verification gate.
+# Post-build KMI / vermagic / symbol CRC / BTF verification gate.
 # Verifies compiled Image banner, vmlinux.symvers/Module.symvers CRCs,
-# GKI KMI symbol list coverage, and key kernel symbols.
+# GKI KMI symbol list coverage, vmlinux .BTF section, and key kernel symbols.
 # ==============================================================================
 set -euo pipefail
 
@@ -26,12 +26,14 @@ if [ ! -f "$IMAGE_PATH" ]; then
   exit 1
 fi
 
-echo "[kmi] Running post-build KMI & vermagic verification..."
+echo "[kmi] Running post-build KMI, vermagic & BTF verification..."
 
 python3 - "$IMAGE_PATH" "$OUT_DIR" "$KERNEL_DIR" "$KERNEL_RELEASE" "$ENABLE_NTSYNC" "$WORK_DIR" <<'PYEOF'
 import glob
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 image_path, out_dir, kernel_dir, kernel_release, enable_ntsync, work_dir = sys.argv[1:7]
@@ -142,6 +144,35 @@ if os.path.isfile(sysmap_path):
             failures.append("NTSync enabled but no ntsync_* symbols found in System.map")
             rows.append(("NTSync symbols", "❌ NOT FOUND"))
 
+# 5. Verify .BTF section inside vmlinux when CONFIG_DEBUG_INFO_BTF=y
+btf_present = False
+cfg_path = os.path.join(out_dir, ".config")
+vmlinux_path = os.path.join(out_dir, "vmlinux")
+btf_enabled = False
+if os.path.isfile(cfg_path):
+    with open(cfg_path, "r", encoding="utf-8", errors="replace") as f:
+        btf_enabled = any(line.strip() == "CONFIG_DEBUG_INFO_BTF=y" for line in f)
+
+readelf_bin = shutil.which("llvm-readelf") or shutil.which("readelf")
+if btf_enabled and os.path.isfile(vmlinux_path) and readelf_bin:
+    proc = subprocess.run([readelf_bin, "-S", vmlinux_path], capture_output=True, text=True)
+    if proc.returncode == 0 and ".BTF" in proc.stdout:
+        btf_present = True
+        rows.append(("vmlinux `.BTF` section", "✅ present"))
+    else:
+        failures.append("CONFIG_DEBUG_INFO_BTF=y is set, but .BTF section is missing in vmlinux")
+        rows.append(("vmlinux `.BTF` section", "❌ MISSING"))
+elif btf_enabled:
+    warnings.append("Could not inspect .BTF section (vmlinux or readelf unavailable)")
+    rows.append(("vmlinux `.BTF` section", "⚠️ skipped"))
+
+# 6. Record config.diff summary
+diff_path = os.path.join(work_dir, "config.diff")
+if os.path.isfile(diff_path):
+    with open(diff_path, "r", encoding="utf-8", errors="replace") as f:
+        diff_lines = [l for l in f if l.strip()]
+    rows.append(("`diffconfig` vs stock", f"✅ `{len(diff_lines)}` option changes (`config.diff`)"))
+
 if failures:
     status = "FAIL"
 elif warnings:
@@ -162,9 +193,10 @@ with open(meta_path, "a", encoding="utf-8") as f:
     f.write(f'KMI_CHECK_STATUS="{status}"\n')
     f.write(f'KMI_EXPORTED_SYMBOLS="{len(exported)}"\n')
     f.write(f'KMI_VERMAGIC_CLEAN="{str(vermagic_clean).lower()}"\n')
+    f.write(f'KMI_BTF_PRESENT="{str(btf_present).lower()}"\n')
     f.write(f'KERNEL_BANNER="{safe_banner}"\n')
 
-print(f"[kmi] Status: {status} | Exported symbols: {len(exported)} | Clean vermagic: {vermagic_clean}")
+print(f"[kmi] Status: {status} | Exported symbols: {len(exported)} | Clean vermagic: {vermagic_clean} | BTF: {btf_present}")
 for k, v in rows:
     print(f"  - {k}: {v}")
 for w in warnings:
