@@ -327,8 +327,63 @@ if errors:
 print(f"[build] OK: {len(required)} required + {len(ex_req)} extra options audited, {len(forbidden)} kABI guards clear.")
 PYEOF
 
-# 10. Compile kernel Image (vmlinux automatically runs MODPOST and writes vmlinux.symvers)
+# 9b. Fast pre-build kABI CRC canary (~15s) before full Image compilation:
+#     Compiles only net/core/skbuff.o and checks __crc___alloc_skb against
+#     android/abi_gki_aarch64.stg so any kABI break fails immediately instead of
+#     wasting 35 minutes on a full build.
 JOBS="$(nproc)"
+STG_FILE="$KERNEL_DIR/android/abi_gki_aarch64.stg"
+if is_true "${STRICT_STG_CRC:-1}" && [ -f "$STG_FILE" ]; then
+  EXPECTED_SKB_CRC="$(python3 - "$STG_FILE" <<'PYEOF'
+import sys
+in_sym, name, crc, defined = False, None, None, False
+with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+    for line in f:
+        s = line.strip()
+        if s.startswith("elf_symbol {"):
+            in_sym, name, crc, defined = True, None, None, False
+        elif in_sym:
+            if s == "}":
+                if defined and name == "__alloc_skb" and crc:
+                    print(crc.lower())
+                    sys.exit(0)
+                in_sym = False
+            elif s.startswith('name: "'):
+                name = s[7:-1]
+            elif s == "is_defined: true":
+                defined = True
+            elif s.startswith("crc: 0x"):
+                crc = s.split("crc:")[1].strip()
+PYEOF
+)"
+  if [ -n "$EXPECTED_SKB_CRC" ]; then
+    log "Running 15s kABI CRC canary on net/core/skbuff.o (expect __alloc_skb=$EXPECTED_SKB_CRC)..."
+    make "${MAKE_ARGS[@]}" -j"$JOBS" prepare modules_prepare net/core/skbuff.o
+    GOT_SKB_CRC="$(llvm-nm "$OUT_DIR/net/core/skbuff.o" 2>/dev/null | awk '$3 == "__crc___alloc_skb" {print "0x" tolower(substr($1, length($1)-7))}')"
+    if [ -n "$GOT_SKB_CRC" ] && [ "$GOT_SKB_CRC" != "$EXPECTED_SKB_CRC" ]; then
+      warn "kABI CRC canary FAILED! __alloc_skb=$GOT_SKB_CRC (expected $EXPECTED_SKB_CRC)."
+      warn "Auto-diagnosing which config layer broke __alloc_skb CRC..."
+      python3 - "$WORK_DIR/config.base" "$OUT_DIR/.config" "$WORK_DIR/config.diff" <<'PYEOF'
+import sys
+print("[build] Full config.diff vs stock config.base:")
+with open(sys.argv[3], encoding="utf-8", errors="replace") as f:
+    for line in f:
+        print("  " + line.rstrip())
+PYEOF
+      # Test stock config.base alone to confirm baseline matches STG
+      cp "$WORK_DIR/config.base" "$OUT_DIR/.config"
+      rm -f "$OUT_DIR/net/core/skbuff.o"
+      make "${MAKE_ARGS[@]}" -j"$JOBS" olddefconfig net/core/skbuff.o >/dev/null 2>&1 || true
+      BASE_SKB_CRC="$(llvm-nm "$OUT_DIR/net/core/skbuff.o" 2>/dev/null | awk '$3 == "__crc___alloc_skb" {print "0x" tolower(substr($1, length($1)-7))}')"
+      warn "Stock config.base __alloc_skb CRC = ${BASE_SKB_CRC:-unknown} (expected $EXPECTED_SKB_CRC)"
+      die "Aborting before full build due to kABI CRC break (__alloc_skb: got $GOT_SKB_CRC, expected $EXPECTED_SKB_CRC)."
+    elif [ -n "$GOT_SKB_CRC" ]; then
+      log "OK: kABI CRC canary passed (__alloc_skb=$GOT_SKB_CRC matches STG)."
+    fi
+  fi
+fi
+
+# 10. Compile kernel Image (vmlinux automatically runs MODPOST and writes vmlinux.symvers)
 log "Compiling Image using $JOBS threads..."
 make "${MAKE_ARGS[@]}" -j"$JOBS" Image
 
