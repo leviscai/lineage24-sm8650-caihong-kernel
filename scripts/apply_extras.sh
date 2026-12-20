@@ -51,7 +51,7 @@ if [ "$ENABLE_NTSYNC" = "1" ] || [ "$ENABLE_NTSYNC" = "true" ]; then
   NTSYNC_BASE_URL="https://github.com/WildKernels/kernel_patches/raw/main/common/ntsync/ntsync_base.patch"
   NTSYNC_COMPAT_URL="https://github.com/WildKernels/kernel_patches/raw/main/common/ntsync/ntsync_compat_android14-6.1.patch"
 
-  TMP_DIR="$(mktemp -d /tmp/ntsync-patches-XXXXXX)"
+  TMP_DIR="$(mktemp -d ${TMPDIR:-/tmp}/ntsync-patches-XXXXXX)"
   trap 'rm -rf "$TMP_DIR"' EXIT
 
   echo "[extras] Downloading WildKernels NTSync patches for Android 14 / 6.1..."

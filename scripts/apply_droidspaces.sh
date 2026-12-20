@@ -26,7 +26,7 @@ if [ ! -f "$CONFIG_FILE" ]; then
 fi
 
 # 1. Fetch and apply mandatory GKI kABI padding patch for SYSVIPC/IPC_NS/POSIX_MQUEUE
-TMP_PATCH="$(mktemp /tmp/droidspaces-kabi-XXXXXX.patch)"
+TMP_PATCH="$(mktemp ${TMPDIR:-/tmp}/droidspaces-kabi-XXXXXX.patch)"
 trap 'rm -f "$TMP_PATCH"' EXIT
 
 echo "[droidspaces] Downloading kABI patch: $KABI_PATCH"

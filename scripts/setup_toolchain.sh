@@ -28,7 +28,7 @@ if [ -n "$CLANG_URL" ]; then
   CANDIDATES=("$CLANG_URL")
 fi
 
-TMP_ARCHIVE="$(mktemp /tmp/aosp-clang-XXXXXX.tar.gz)"
+TMP_ARCHIVE="$(mktemp ${TMPDIR:-/tmp}/aosp-clang-XXXXXX.tar.gz)"
 trap 'rm -f "$TMP_ARCHIVE"' EXIT
 
 DOWNLOADED=0

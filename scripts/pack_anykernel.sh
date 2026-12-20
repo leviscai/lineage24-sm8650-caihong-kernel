@@ -101,7 +101,7 @@ info = {
     "build": {
         "clang_version": "${CLANG_VERSION:-unknown}",
         "lto_mode": "${LTO_MODE:-thin}",
-        "enable_o3": "${ENABLE_O3:-true}",
+        "enable_o3": "${ENABLE_O3:-false}",
         "enable_ntsync": "${ENABLE_NTSYNC:-true}",
         "kabi_patch": "${KABI_PATCH:-unknown}",
         "source_date_epoch": int("${EPOCH}"),

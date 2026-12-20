@@ -37,7 +37,6 @@ popd >/dev/null
 echo "[ksu] Enabling KernelSU & Kprobes options in $DEFCONFIG..."
 set_defconfig_opt "CONFIG_KSU" "y" "$DEFCONFIG"
 set_defconfig_opt "CONFIG_KPROBES" "y" "$DEFCONFIG"
-set_defconfig_opt "CONFIG_HAVE_KPROBES" "y" "$DEFCONFIG"
 set_defconfig_opt "CONFIG_KPROBE_EVENTS" "y" "$DEFCONFIG"
 set_defconfig_opt "CONFIG_OVERLAY_FS" "y" "$DEFCONFIG"
 
