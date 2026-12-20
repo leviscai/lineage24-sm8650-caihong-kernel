@@ -98,6 +98,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Prepare fast NVMe workspace, ZRAM & build dependencies
         run: |
@@ -192,7 +194,7 @@ jobs:
             bc bison build-essential ccache cpio curl dwarves flex git \
             libelf-dev libssl-dev lz4 python3 tar unzip xz-utils zip zstd
 
-          wait "$ZRAM_PID"
+          wait "$ZRAM_PID" || echo "[env] WARN: ZRAM/swap setup exited non-zero; continuing with available memory."
           if [ "$NEED_CLEANUP" -eq 1 ]; then
             wait "$CLEAN_PID"
           fi
@@ -237,10 +239,13 @@ jobs:
             local asset="$1"
             local dest="$2"
             if gh release download "$CACHE_TAG" -p "$asset" -D "$TMP_DL" >/dev/null 2>&1 && [ -s "$TMP_DL/$asset" ]; then
-              tar -I "zstd -d -T0" -xf "$TMP_DL/$asset" -C "$dest"
-              rm -f "$TMP_DL/$asset"
-              echo "[cache] Restored $asset"
-              return 0
+              if tar -I "zstd -d -T0" -xf "$TMP_DL/$asset" -C "$dest"; then
+                rm -f "$TMP_DL/$asset"
+                echo "[cache] Restored $asset"
+                return 0
+              fi
+              echo "[cache] WARN: Corrupt archive $asset; discarding partial extraction."
+              rm -rf "${dest:?}"/* "$TMP_DL/$asset"
             fi
             return 1
           }
@@ -341,7 +346,7 @@ jobs:
 
           STAMP="${WORK_DIR}/.cache-restored-stamp"
           CC_DIRTY=1
-          if [ "${CC_CACHED:-0}" = "1" ] && [ -f "$STAMP" ] && [ -z "$(find "$CCACHE_DIR" -type f ! -name 'stats*' ! -name 'ccache.conf' -newer "$STAMP" -print -quit 2>/dev/null)" ]; then
+          if [ "${CC_CACHED:-0}" = "1" ] && [ -f "$STAMP" ] && [ -z "$(find "$CCACHE_DIR" -type f ! -name 'stats*' ! -name 'ccache.conf' ! -name 'inodecache*' -newer "$STAMP" -print -quit 2>/dev/null)" ]; then
             CC_DIRTY=0
             echo "[cache] ccache unchanged (100% hit), skipping re-upload."
           fi
@@ -463,13 +468,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.meta.outputs.device_codename }}-${{ steps.meta.outputs.safe_branch }}-${{ github.run_number }}
-          path: |
-            dist/*.zip
-            dist/SHA256SUMS
-            dist/build-info.json
-            dist/config.diff
-            dist/check_device.sh
-            dist/99-*-tune.sh
+          path: dist/*
           if-no-files-found: error
           retention-days: 30
 
@@ -508,10 +507,4 @@ jobs:
 
             > Flash via **Kernel Flasher / Horizon Kernel Flasher** or recovery over LineageOS 24+. Always back up your current `boot` partition first.
             > Included helpers & audit files: `config.diff` (`diffconfig` vs stock), `build-info.json`, `SHA256SUMS`, `check_device.sh`, and `${{ needs.build.outputs.tune_name || 'no tuning script' }}`.
-          files: |
-            dist/*.zip
-            dist/SHA256SUMS
-            dist/build-info.json
-            dist/config.diff
-            dist/check_device.sh
-            dist/99-*-tune.sh
+          files: dist/*

@@ -53,21 +53,10 @@ set_defconfig_opt() {
       key = ENVIRON["OPT_KEY"]
       target = ENVIRON["OPT_LINE"]
       pat = "^(# )?" key "(=.*| is not set)$"
-      found = 0
     }
-    {
-      if ($0 ~ pat) {
-        if (!found) {
-          print target
-          found = 1
-        }
-        next
-      }
-      print
-    }
-    END {
-      if (!found) print target
-    }
+    $0 ~ pat { next }
+    { print }
+    END { print target }
   ' "$file" > "$tmp"
 
   mv "$tmp" "$file"
@@ -109,39 +98,42 @@ apply_config_file() {
 
 # Download and idempotently apply a unified patch to a kernel tree.
 # Optional 4th argument verifies the downloaded patch SHA256 before applying.
+# Returns non-zero on failure so callers can print contextual hints before exiting.
 apply_remote_patch() {
   local kernel_dir="$1"
   local url="$2"
   local name="$3"
   local expected_sha="${4:-}"
-  local tmp_patch
+  local tmp_patch tmp_err
 
   tmp_patch="$(mktemp "${TMPDIR:-/tmp}/patch-XXXXXX.patch")"
+  tmp_err="$(mktemp "${TMPDIR:-/tmp}/patch-err-XXXXXX.log")"
   log "Downloading patch: $name"
   if ! curl -fLSs --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 5 -o "$tmp_patch" "$url"; then
-    rm -f "$tmp_patch"
-    die "Failed to download $name from $url"
+    rm -f "$tmp_patch" "$tmp_err"
+    printf '[%s] ERROR: Failed to download %s from %s\n' "${LOG_TAG:-build}" "$name" "$url" >&2
+    return 1
   fi
 
   local actual_sha
   actual_sha="$(sha256sum "$tmp_patch" | awk '{print $1}')"
   if [ -n "$expected_sha" ]; then
     if [ "$actual_sha" != "$expected_sha" ]; then
-      rm -f "$tmp_patch"
-      die "SHA256 mismatch for $name (expected $expected_sha, got $actual_sha)"
+      rm -f "$tmp_patch" "$tmp_err"
+      printf '[%s] ERROR: SHA256 mismatch for %s (expected %s, got %s)\n' "${LOG_TAG:-build}" "$name" "$expected_sha" "$actual_sha" >&2
+      return 1
     fi
     log "Verified SHA256 for $name ($actual_sha)."
   else
     log "Patch $name SHA256: $actual_sha"
   fi
   if [ -n "${PATCH_SHA_LOG:-}" ]; then
-    printf '%s	%s
-' "$name" "$actual_sha" >> "$PATCH_SHA_LOG"
+    printf '%s\t%s\n' "$name" "$actual_sha" >> "$PATCH_SHA_LOG"
   fi
 
   local rc=0
   pushd "$kernel_dir" >/dev/null
-  if patch -p1 --dry-run --silent < "$tmp_patch" >/dev/null 2>&1; then
+  if patch -p1 --dry-run < "$tmp_patch" >"$tmp_err" 2>&1; then
     log "Applying $name..."
     patch -p1 < "$tmp_patch" || rc=$?
   elif patch -p1 -R --dry-run --silent < "$tmp_patch" >/dev/null 2>&1; then
@@ -150,13 +142,20 @@ apply_remote_patch() {
     rc=2
   fi
   popd >/dev/null
-  rm -f "$tmp_patch"
 
   if [ "$rc" -eq 2 ]; then
-    die "Patch $name failed dry-run against $kernel_dir."
+    printf '[%s] ERROR: Patch %s failed dry-run against %s:\n' "${LOG_TAG:-build}" "$name" "$kernel_dir" >&2
+    sed -n '1,40p' "$tmp_err" >&2
+    rm -f "$tmp_patch" "$tmp_err"
+    return 2
   elif [ "$rc" -ne 0 ]; then
-    die "Patch $name failed to apply (exit $rc)."
+    rm -f "$tmp_patch" "$tmp_err"
+    printf '[%s] ERROR: Patch %s failed to apply (exit %s).\n' "${LOG_TAG:-build}" "$name" "$rc" >&2
+    return "$rc"
   fi
+
+  rm -f "$tmp_patch" "$tmp_err"
+  return 0
 }
 
 # Idempotently set a shell-escaped KEY=VALUE entry in a metadata env file.

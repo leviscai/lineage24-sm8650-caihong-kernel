@@ -52,6 +52,7 @@ prepare_repo() {
 
   if [ -d "$dest/.git" ]; then
     log "Reusing existing checkout at $dest (resetting edits & nested repos, keeping out/)..."
+    git -C "$dest" remote set-url origin "$repo" 2>/dev/null || true
     git -C "$dest" reset --hard -q
     git -C "$dest" clean -ffd -q -e out
     if ! is_true "${SKIP_FETCH:-0}"; then
@@ -268,6 +269,9 @@ ex_req = parse_cfg(ex_path)
 
 required = dict(ds_req)
 required["CONFIG_KSU"] = "y"
+required["CONFIG_KPROBES"] = "y"
+required["CONFIG_KPROBE_EVENTS"] = "y"
+required["CONFIG_OVERLAY_FS"] = "y"
 if ntsync_flag == "1":
     required["CONFIG_NTSYNC"] = "y"
 
@@ -349,7 +353,8 @@ make "${MAKE_ARGS[@]}" -j"$JOBS" Image
 CCACHE_SUMMARY="disabled"
 if is_true "$USE_CCACHE" && command -v ccache >/dev/null 2>&1; then
   ccache -s || true
-  CCACHE_SUMMARY="$(ccache -s 2>/dev/null | awk '/Hits:|Cache size/ && !seen[$1]++ {gsub(/["$]/, ""); printf "%s ", $0}' | sed 's/  */ /g; s/^ //; s/ $//' || echo 'enabled')"
+  CCACHE_SUMMARY="$(ccache -s 2>/dev/null | awk '/Hits:|Cache size/ && !seen[$1]++ {gsub(/["$]/, ""); printf "%s ", $0}' | sed 's/  */ /g; s/^ //; s/ $//' || true)"
+  [ -n "$CCACHE_SUMMARY" ] || CCACHE_SUMMARY="enabled"
 fi
 
 KERNEL_RELEASE="$(make -s "${MAKE_ARGS[@]}" kernelrelease 2>/dev/null | tail -n 1 | tr -d '[:space:]')"

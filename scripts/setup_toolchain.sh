@@ -55,8 +55,7 @@ done
 log "Extracting Clang into $TOOLCHAIN_DIR..."
 tar -xzf "$TMP_ARCHIVE" -C "$TMP_STAGE"
 [ -x "$TMP_STAGE/bin/clang" ] || die "clang binary not found after extraction."
-printf '%s
-' "$IS_PRIMARY" > "$TMP_STAGE/.clang_is_primary"
+printf '%s\n' "$IS_PRIMARY" > "$TMP_STAGE/.clang_is_primary"
 
 rm -rf "$TOOLCHAIN_DIR"
 mv "$TMP_STAGE" "$TOOLCHAIN_DIR"

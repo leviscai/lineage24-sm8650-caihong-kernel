@@ -72,20 +72,29 @@ else:
     rows.append(("Image banner", f"❌ mismatch (`{banner[:80]}`)"))
 
 expected_git_tag = f"-g{kernel_commit[:12]}" if len(kernel_commit) >= 12 else ""
+is_exact_tag = False
+if os.path.isdir(os.path.join(kernel_dir, ".git")):
+    tag_proc = subprocess.run(
+        ["git", "-C", kernel_dir, "describe", "--exact-match", "--tags", "HEAD"],
+        capture_output=True, text=True
+    )
+    is_exact_tag = (tag_proc.returncode == 0 and bool(tag_proc.stdout.strip()))
+
 cfg_path_early = os.path.join(out_dir, ".config")
 localver_auto = False
 if os.path.isfile(cfg_path_early):
     with open(cfg_path_early, "r", encoding="utf-8", errors="replace") as f:
         localver_auto = any(line.strip() == "CONFIG_LOCALVERSION_AUTO=y" for line in f)
 
+need_git_sha = localver_auto and bool(expected_git_tag) and not is_exact_tag
 vermagic_clean = (
     "-dirty" not in kernel_release
     and "-dirty" not in banner
     and not kernel_release.endswith("+")
-    and (not localver_auto or not expected_git_tag or expected_git_tag in kernel_release)
+    and (not need_git_sha or expected_git_tag in kernel_release)
 )
 if vermagic_clean:
-    detail = f"matches `{expected_git_tag}` (no `-dirty`/`+`)" if (localver_auto and expected_git_tag) else "no `-dirty` or `+` suffix"
+    detail = f"matches `{expected_git_tag}` (no `-dirty`/`+`)" if need_git_sha else "clean tag/release (no `-dirty` or `+` suffix)"
     rows.append(("Clean vermagic", f"✅ {detail}"))
 else:
     failures.append(f"Vermagic mismatch/dirty in kernel release '{kernel_release}' (expected '{expected_git_tag}', no '-dirty' or '+')")

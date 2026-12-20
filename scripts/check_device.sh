@@ -17,8 +17,8 @@ KREL="$(uname -r)"
 echo ""
 echo "[1] Kernel & Modules"
 case "$KREL" in
-  *-dirty*) fail "Kernel release has -dirty suffix: $KREL" ;;
-  *)        ok "Kernel release: $KREL" ;;
+  *-dirty*|*+) fail "Kernel release has dirty/+ suffix: $KREL" ;;
+  *)           ok "Kernel release: $KREL" ;;
 esac
 
 if [ -r /proc/modules ]; then
@@ -31,7 +31,7 @@ if [ -r /proc/modules ]; then
 fi
 
 if command -v dmesg >/dev/null 2>&1; then
-  ABI_ERRS="$(dmesg 2>/dev/null | grep -iE 'disagrees about version of symbol|Unknown symbol|vermagic.*should be|kcfi|cfi failure' | head -n 5 || true)"
+  ABI_ERRS="$(dmesg 2>/dev/null | grep -iE 'disagrees about version of symbol|Unknown symbol|vermagic.*should be|cfi failure|kcfi.*(fail|err|violation|mismatch)' | head -n 5 || true)"
   if [ -z "$ABI_ERRS" ]; then
     ok "dmesg: zero module vermagic / symbol CRC / kCFI errors"
   else

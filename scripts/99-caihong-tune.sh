@@ -2,12 +2,6 @@
 # Optional KernelSU service.d boot-time tuning script for GKI 6.1 UFS devices
 # Install: cp 99-caihong-tune.sh /data/adb/service.d/ && chmod 755 /data/adb/service.d/99-caihong-tune.sh
 
-log_warn() {
-  if command -v log >/dev/null 2>&1; then
-    log -p w -t caihong-tune "$1" 2>/dev/null || true
-  fi
-}
-
 # Wait for Android boot completion (bounded to 120s)
 WAIT_SECS=0
 while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
@@ -31,7 +25,7 @@ for d in /sys/block/sd*; do
   [ -w "$d/queue/add_random" ] && echo 0 > "$d/queue/add_random" 2>/dev/null
 done
 
-# Align read_ahead_kb on dm-* block layers (e.g. /data f2fs) instead of stock 512 KB
+# Align read_ahead_kb on dm-* block layers (UFS 3.1) instead of stock 512 KB
 for d in /sys/block/dm-*; do
   [ -w "$d/queue/read_ahead_kb" ] && echo 128 > "$d/queue/read_ahead_kb" 2>/dev/null
 done
@@ -46,18 +40,13 @@ if command -v swapoff >/dev/null 2>&1 && command -v mkswap >/dev/null 2>&1 && co
       swapoff /dev/block/zram0 2>/dev/null || true
       if ! grep -q '/zram0' /proc/swaps 2>/dev/null; then
         echo 1 > /sys/block/zram0/reset 2>/dev/null || true
-        echo "$TARGET_ZRAM_ALG" > /sys/block/zram0/comp_algorithm 2>/dev/null || log_warn "Failed to set zram0 comp_algorithm=$TARGET_ZRAM_ALG"
+        echo "$TARGET_ZRAM_ALG" > /sys/block/zram0/comp_algorithm 2>/dev/null || true
         if ! echo "$TARGET_ZRAM_BYTES" > /sys/block/zram0/disksize 2>/dev/null; then
-          log_warn "Failed to set zram0 disksize=$TARGET_ZRAM_BYTES, restoring $CUR_SIZE"
           [ "${CUR_SIZE:-0}" -gt 0 ] 2>/dev/null && echo "$CUR_SIZE" > /sys/block/zram0/disksize 2>/dev/null || true
         fi
         if mkswap /dev/block/zram0 >/dev/null 2>&1; then
-          swapon /dev/block/zram0 >/dev/null 2>&1 || log_warn "swapon /dev/block/zram0 failed"
-        else
-          log_warn "mkswap /dev/block/zram0 failed"
+          swapon /dev/block/zram0 >/dev/null 2>&1 || true
         fi
-      else
-        log_warn "swapoff /dev/block/zram0 did not complete; keeping existing ZRAM"
       fi
     fi
   fi
@@ -96,3 +85,5 @@ fi
 [ -w /sys/kernel/mm/lru_gen/min_ttl_ms ] && echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null
 [ -w /sys/kernel/mm/transparent_hugepage/enabled ] && echo madvise > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null
 [ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo defer > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null
+
+exit 0
