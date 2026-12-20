@@ -27,7 +27,7 @@ Designed to deliver **official KernelSU**, **full kABI-safe Droidspaces containe
 - **Official KernelSU (`tiann/KernelSU`):** Built-in GKI 6.1 integration (`main` by default, or any custom tag/branch via workflow input).
 - **Droidspaces (Full GKI 6.1 kABI-safe set):**
   - Automatic GKI 6.1 `SYSVIPC` kABI padding patch (`001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch`, with `_1_2_3` and `_3_4_5` fallback selectors).
-  - Full namespace & container stack: `SYSVIPC`, `POSIX_MQUEUE`, `IPC_NS`, `PID_NS`, `USER_NS`, `DEVTMPFS`, `MACVLAN`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_MATCH_ADDRTYPE`, UFW/Fail2Ban netfilter & `IP_SET`, `TMPFS` POSIX ACL/xattr, `FHANDLE` (for `systemd` inside containers), and `VXLAN`.
+  - Full namespace & container stack: `SYSVIPC`, `POSIX_MQUEUE`, `IPC_NS`, `PID_NS`, `USER_NS`, `DEVTMPFS`, `MACVLAN`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_MATCH_ADDRTYPE`, UFW/Fail2Ban netfilter & `IP_SET`, `TMPFS` POSIX ACL/xattr, `FHANDLE` (for `systemd` inside containers), `BINFMT_MISC` (transparent Box64/FEX/QEMU execution), and `VXLAN`.
 
 ### Gaming & Synchronization
 - **NTSync (`/dev/ntsync`, optional, root-only):** Backported via [`WildKernels/kernel_patches`](https://github.com/WildKernels/kernel_patches) for Android 14 / 6.1. Uses standard root-only permissions (no `0666` or SELinux weakening).
@@ -54,7 +54,7 @@ Every option in `extras.conf` exists in mainline Linux 6.1 and is audited to pre
 
 GKI 6.1 devices load prebuilt vendor modules from `vendor_dlkm`. Modifying core kernel struct layouts breaks symbol CRCs and causes bootloops. This repository strictly enforces:
 
-- **Hard-blocked (CI fails immediately if enabled):** `CONFIG_CFS_BANDWIDTH`, `CONFIG_CGROUP_PIDS`.
+- **Hard-blocked (CI fails immediately if enabled):** `CONFIG_CFS_BANDWIDTH`, `CONFIG_CGROUP_PIDS`, `CONFIG_BRIDGE_NETFILTER`.
 - **Intentionally omitted:** `CONFIG_KSM` (alters `struct mm_struct` on 6.1), out-of-tree scheduler/kABI patches (`BORE`, `EEVDF`, `sched_ext`), `CONFIG_HZ` overrides, and custom ZRAM/charging hacks.
 - **Stock defaults preserved:** Qualcomm `walt` CPU governor and Google's `CONFIG_RCU_LAZY=y` + `CONFIG_RCU_LAZY_DEFAULT_OFF=y`.
 

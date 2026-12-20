@@ -76,7 +76,7 @@ if [ -r /proc/config.gz ] && command -v zcat >/dev/null 2>&1; then
         fail "$opt is NOT enabled"
       fi
     done
-    for bad in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_KSM; do
+    for bad in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_BRIDGE_NETFILTER CONFIG_KSM; do
       if grep -q "^${bad}=y$" "$CFG_TMP"; then
         fail "kABI-unsafe option enabled: $bad=y"
       else
