@@ -128,11 +128,11 @@ for frag in ${DEFCONFIG_FRAGMENTS[@]+"${DEFCONFIG_FRAGMENTS[@]}"}; do
   fi
 done
 
-# 3. Strip -dirty suffix & capture unmodified stock baseline config.base
+# 3. Strip -dirty suffix (keep CONFIG_LOCALVERSION_AUTO=y so UTS_RELEASE matches
+#    stock LineageOS vermagic like 6.1.182-g<12-char-sha>, never 6.1.182+)
 if [ -f "$KERNEL_DIR/scripts/setlocalversion" ]; then
   sed -i 's/-dirty//g' "$KERNEL_DIR/scripts/setlocalversion"
 fi
-set_defconfig_opt "$DEFCONFIG" "CONFIG_LOCALVERSION_AUTO" "n"
 
 log "Capturing stock baseline config.base from: ${DEFCONFIG_TARGETS[*]}"
 make "${MAKE_ARGS[@]}" "${DEFCONFIG_TARGETS[@]}"

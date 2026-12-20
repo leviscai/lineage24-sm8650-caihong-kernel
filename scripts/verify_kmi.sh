@@ -60,7 +60,7 @@ KMI_KV_FILE="$(mktemp "${TMPDIR:-/tmp}/kmi-kv-XXXXXX")"
 trap 'rm -f "$KMI_KV_FILE"' EXIT
 
 RC=0
-python3 - "$IMAGE_PATH" "$OUT_DIR" "$KERNEL_DIR" "$KERNEL_RELEASE" "$NTSYNC_FLAG" "$WORK_DIR" "$KMI_KV_FILE" "$STRICT_STG_FLAG" "$HAS_VENDOR_FRAGMENTS" "$STOCK_SYMVERS" <<'PYEOF' || RC=$?
+python3 - "$IMAGE_PATH" "$OUT_DIR" "$KERNEL_DIR" "$KERNEL_RELEASE" "$NTSYNC_FLAG" "$WORK_DIR" "$KMI_KV_FILE" "$STRICT_STG_FLAG" "$HAS_VENDOR_FRAGMENTS" "$STOCK_SYMVERS" "${KERNEL_COMMIT:-}" <<'PYEOF' || RC=$?
 import glob
 import os
 import re
@@ -68,7 +68,7 @@ import shutil
 import subprocess
 import sys
 
-image_path, out_dir, kernel_dir, kernel_release, ntsync_flag, work_dir, kv_path, strict_stg_flag, has_vendor_frags, stock_symvers_path = sys.argv[1:11]
+image_path, out_dir, kernel_dir, kernel_release, ntsync_flag, work_dir, kv_path, strict_stg_flag, has_vendor_frags, stock_symvers_path, kernel_commit = sys.argv[1:12]
 
 status = "PASS"
 warnings = []
@@ -91,12 +91,25 @@ else:
     failures.append(f"Image banner does not contain expected release '{kernel_release}': {banner}")
     rows.append(("Image banner", f"❌ mismatch (`{banner[:80]}`)"))
 
-vermagic_clean = "-dirty" not in kernel_release and "-dirty" not in banner
+expected_git_tag = f"-g{kernel_commit[:12]}" if len(kernel_commit) >= 12 else ""
+cfg_path_early = os.path.join(out_dir, ".config")
+localver_auto = False
+if os.path.isfile(cfg_path_early):
+    with open(cfg_path_early, "r", encoding="utf-8", errors="replace") as f:
+        localver_auto = any(line.strip() == "CONFIG_LOCALVERSION_AUTO=y" for line in f)
+
+vermagic_clean = (
+    "-dirty" not in kernel_release
+    and "-dirty" not in banner
+    and not kernel_release.endswith("+")
+    and (not localver_auto or not expected_git_tag or expected_git_tag in kernel_release)
+)
 if vermagic_clean:
-    rows.append(("Clean vermagic", "✅ no `-dirty` suffix"))
+    detail = f"matches `{expected_git_tag}` (no `-dirty`/`+`)" if (localver_auto and expected_git_tag) else "no `-dirty` or `+` suffix"
+    rows.append(("Clean vermagic", f"✅ {detail}"))
 else:
-    failures.append(f"Dirty suffix detected in kernel release/banner: {kernel_release}")
-    rows.append(("Clean vermagic", "❌ `-dirty` detected"))
+    failures.append(f"Vermagic mismatch/dirty in kernel release '{kernel_release}' (expected '{expected_git_tag}', no '-dirty' or '+')")
+    rows.append(("Clean vermagic", f"❌ `{kernel_release}` (want `{expected_git_tag or 'clean'}`)"))
 
 # 2. Check vmlinux.symvers (preferred over Module.symvers for boot-only builds) & CRC sanity
 symvers_path = None
