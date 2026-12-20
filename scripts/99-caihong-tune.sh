@@ -23,6 +23,11 @@ for d in /sys/block/sd*; do
   [ -w "$d/queue/add_random" ] && echo 0 > "$d/queue/add_random" 2>/dev/null
 done
 
+# Align read_ahead_kb on dm-* block layers (e.g. /data f2fs) instead of stock 512 KB
+for d in /sys/block/dm-*; do
+  [ -w "$d/queue/read_ahead_kb" ] && echo 128 > "$d/queue/read_ahead_kb" 2>/dev/null
+done
+
 # Configure ZRAM: 8 GB with lz4 (fast low-latency decompression for 12-16 GB RAM)
 TARGET_ZRAM_ALG="lz4"
 TARGET_ZRAM_BYTES=8589934592
@@ -46,12 +51,17 @@ fi
 [ -w /proc/sys/vm/dirty_bytes ] && echo 268435456 > /proc/sys/vm/dirty_bytes 2>/dev/null
 [ -w /proc/sys/vm/watermark_boost_factor ] && echo 0 > /proc/sys/vm/watermark_boost_factor 2>/dev/null
 
-# Networking: BBR + FQ (CONFIG_DEFAULT_FQ=y covers wlan0 automatically across reconnects)
+# Networking: BBR + FQ, 8 MB socket/TCP max buffers (QUIC/WireGuard/BBR), no idle cwnd reset
 [ -w /proc/sys/net/core/default_qdisc ] && echo fq > /proc/sys/net/core/default_qdisc 2>/dev/null
 [ -w /proc/sys/net/ipv4/tcp_congestion_control ] && echo bbr > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
 [ -w /proc/sys/net/ipv4/tcp_fastopen ] && echo 3 > /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null
 [ -w /proc/sys/net/ipv4/tcp_ecn ] && echo 2 > /proc/sys/net/ipv4/tcp_ecn 2>/dev/null
 [ -w /proc/sys/net/ipv4/tcp_mtu_probing ] && echo 1 > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_slow_start_after_idle ] && echo 0 > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null
+[ -w /proc/sys/net/core/rmem_max ] && echo 8388608 > /proc/sys/net/core/rmem_max 2>/dev/null
+[ -w /proc/sys/net/core/wmem_max ] && echo 8388608 > /proc/sys/net/core/wmem_max 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_rmem ] && echo "524288 1048576 8388608" > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_wmem ] && echo "524288 1048576 8388608" > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null
 
 # Container & desktop workload limits
 [ -w /proc/sys/fs/inotify/max_user_watches ] && echo 524288 > /proc/sys/fs/inotify/max_user_watches 2>/dev/null
