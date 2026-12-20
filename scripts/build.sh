@@ -327,24 +327,17 @@ if errors:
 print(f"[build] OK: {len(required)} required + {len(ex_req)} extra options audited, {len(forbidden)} kABI guards clear.")
 PYEOF
 
-# 9b. Fast pre-build kABI CRC canary (~15s) + automatic binary-search bisector:
-#     Compiles only net/core/skbuff.o and checks __crc___alloc_skb against
-#     android/abi_gki_aarch64.stg. On mismatch, bisects config.diff in ~20s
-#     to pinpoint the exact CONFIG_* flag(s) that broke kABI CRC.
+# 9b. Fast pre-build kABI CRC canary (~10s) + automatic binary-search bisector:
+#     Runs scripts/genksyms/genksyms directly on preprocessed net/core/skbuff.i
+#     (-D__GENKSYMS__) and checks __crc___alloc_skb against android/abi_gki_aarch64.stg.
+#     On mismatch, bisects config.diff in ~15s to pinpoint the exact culprit CONFIG_* flag(s).
 JOBS="$(nproc)"
 STG_FILE="$KERNEL_DIR/android/abi_gki_aarch64.stg"
 
-read_skb_crc() {
-  local symver="$OUT_DIR/net/core/.skbuff.o.symversions"
-  local obj="$OUT_DIR/net/core/skbuff.o"
-  local crc=""
-  if [ -f "$symver" ]; then
-    crc="$(awk '/__crc___alloc_skb/ { for (i=1;i<=NF;i++) if ($i ~ /^0x[0-9a-fA-F]+;?$/){ gsub(/;/,"",$i); print tolower($i); exit } }' "$symver")"
-  fi
-  if [ -z "$crc" ] && [ -f "$obj" ]; then
-    crc="$(llvm-nm "$obj" 2>/dev/null | awk '$3 == "__crc___alloc_skb" {print "0x" tolower(substr($1, length($1)-7)); exit}')"
-  fi
-  echo "$crc"
+genksyms_skb_crc() {
+  rm -f "$OUT_DIR/net/core/skbuff.i"
+  make "${MAKE_ARGS[@]}" -j"$JOBS" KCFLAGS="-D__GENKSYMS__" net/core/skbuff.i >/dev/null 2>&1 || return 1
+  "$OUT_DIR/scripts/genksyms/genksyms" < "$OUT_DIR/net/core/skbuff.i" 2>/dev/null     | awk '/__crc___alloc_skb/ { for (i=1;i<=NF;i++) if ($i ~ /^0x[0-9a-fA-F]+;?$/){ gsub(/;/,"",$i); print tolower($i); exit } }'
 }
 
 if is_true "${STRICT_STG_CRC:-1}" && [ -f "$STG_FILE" ]; then
@@ -371,29 +364,23 @@ with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
 PYEOF
 )"
   if [ -n "$EXPECTED_SKB_CRC" ]; then
-    log "Running 15s kABI CRC canary on net/core/skbuff.o (expect __alloc_skb=$EXPECTED_SKB_CRC)..."
-    make "${MAKE_ARGS[@]}" -j"$JOBS" prepare modules_prepare net/core/skbuff.o
-    GOT_SKB_CRC="$(read_skb_crc)"
+    log "Running 10s genksyms kABI CRC canary on net/core/skbuff.i (expect __alloc_skb=$EXPECTED_SKB_CRC)..."
+    make "${MAKE_ARGS[@]}" -j"$JOBS" modules_prepare scripts/genksyms/genksyms
+    GOT_SKB_CRC="$(genksyms_skb_crc || true)"
     if [ -z "$GOT_SKB_CRC" ]; then
-      warn "Could not extract __crc___alloc_skb from .skbuff.o.symversions or skbuff.o (files: $(ls -la "$OUT_DIR/net/core/"*skbuff* 2>/dev/null || true))"
+      warn "genksyms canary could not extract __crc___alloc_skb; skipping pre-build bisect (verify_kmi.sh will still enforce STG CRCs)."
     elif [ "$GOT_SKB_CRC" != "$EXPECTED_SKB_CRC" ]; then
       warn "kABI CRC canary FAILED! __alloc_skb=$GOT_SKB_CRC (expected $EXPECTED_SKB_CRC)."
-      warn "Running ~20s binary search to pinpoint the exact culprit CONFIG_* option(s)..."
+      warn "Running ~15s binary search to pinpoint the exact culprit CONFIG_* option(s)..."
       cp "$OUT_DIR/.config" "$WORK_DIR/config.broken"
-
-      test_cfg_crc() {
-        rm -f "$OUT_DIR/net/core/skbuff.o" "$OUT_DIR/net/core/.skbuff.o.symversions"
-        make "${MAKE_ARGS[@]}" -j"$JOBS" olddefconfig net/core/skbuff.o >/dev/null 2>&1 || true
-        read_skb_crc
-      }
 
       # 1) Verify stock config.base
       cp "$WORK_DIR/config.base" "$OUT_DIR/.config"
-      BASE_CRC="$(test_cfg_crc)"
+      make "${MAKE_ARGS[@]}" -j"$JOBS" olddefconfig >/dev/null 2>&1 || true
+      BASE_CRC="$(genksyms_skb_crc || true)"
       log "Baseline stock config.base __alloc_skb CRC = ${BASE_CRC:-unknown} (expected $EXPECTED_SKB_CRC)"
 
       if [ "$BASE_CRC" = "$EXPECTED_SKB_CRC" ]; then
-        # 2) Binary search enabled options from droidspaces.conf + extras.conf + KSU + NTSync
         python3 - "$WORK_DIR/config.base" "$WORK_DIR/config.broken" "$OUT_DIR/.config" "$EXPECTED_SKB_CRC" "$KERNEL_DIR" "$OUT_DIR" "$JOBS" <<'PYEOF'
 import os, re, subprocess, sys
 
@@ -416,9 +403,11 @@ def parse(p):
 base = parse(base_path)
 broken = parse(broken_path)
 changes = sorted((k, broken[k]) for k in broken if broken[k] != base.get(k, "n") and broken[k] in ("y", "m"))
-print(f"[bisect] Testing {len(changes)} changed options against baseline {exp_crc}...")
+print(f"[bisect] Testing {len(changes)} changed options against baseline {exp_crc}...", flush=True)
 
 base_lines = open(base_path, encoding="utf-8", errors="replace").read().splitlines()
+genksyms_bin = os.path.join(odir, "scripts/genksyms/genksyms")
+skbuff_i = os.path.join(odir, "net/core/skbuff.i")
 
 def run_subset(subset):
     sub_map = dict(subset)
@@ -439,29 +428,29 @@ def run_subset(subset):
         f.write("
 ".join(out) + "
 ")
-    for fn in (os.path.join(odir, "net/core/skbuff.o"), os.path.join(odir, "net/core/.skbuff.o.symversions")):
-        if os.path.exists(fn):
-            os.unlink(fn)
+    if os.path.exists(skbuff_i):
+        os.unlink(skbuff_i)
     cmd = [
         "make", "-C", kdir, f"O={odir}", "ARCH=arm64", "LLVM=1", "LLVM_IAS=1",
-        "CROSS_COMPILE=aarch64-linux-gnu-", f"-j{jobs}", "olddefconfig", "net/core/skbuff.o"
+        "CROSS_COMPILE=aarch64-linux-gnu-", f"-j{jobs}", "olddefconfig"
     ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    symver = os.path.join(odir, "net/core/.skbuff.o.symversions")
-    if os.path.isfile(symver):
-        for line in open(symver, encoding="utf-8", errors="replace"):
-            if "__crc___alloc_skb" in line:
-                m = re.search(r"0x[0-9a-fA-F]+", line)
-                if m:
-                    return m.group(0).lower()
-    nm = subprocess.run(["llvm-nm", os.path.join(odir, "net/core/skbuff.o")], capture_output=True, text=True)
-    for line in nm.stdout.splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[2] == "__crc___alloc_skb":
-            return "0x" + parts[0][-8:].lower()
+    cmd2 = [
+        "make", "-C", kdir, f"O={odir}", "ARCH=arm64", "LLVM=1", "LLVM_IAS=1",
+        "CROSS_COMPILE=aarch64-linux-gnu-", f"-j{jobs}", "KCFLAGS=-D__GENKSYMS__", "net/core/skbuff.i"
+    ]
+    subprocess.run(cmd2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not os.path.isfile(skbuff_i):
+        return ""
+    with open(skbuff_i, "rb") as f_in:
+        p = subprocess.run([genksyms_bin], stdin=f_in, capture_output=True, text=True)
+    for line in p.stdout.splitlines():
+        if "__crc___alloc_skb" in line:
+            m = re.search(r"0x[0-9a-fA-F]+", line)
+            if m:
+                return m.group(0).lower()
     return ""
 
-# Find all minimal culprit options via recursive binary search
 culprits = []
 def find_culprits(opts):
     if not opts:
@@ -478,10 +467,10 @@ def find_culprits(opts):
     if c_right and c_right != exp_crc:
         find_culprits(right)
     if (not c_left or c_left == exp_crc) and (not c_right or c_right == exp_crc):
-        print(f"[bisect] Interaction between halves ({len(opts)} opts): {[k for k,_ in opts[:10]]}")
+        print(f"[bisect] Interaction between halves ({len(opts)} opts): {[k for k,_ in opts[:10]]}", flush=True)
 
 find_culprits(changes)
-print(f"[bisect] CULPRIT OPTION(S) BREAKING __alloc_skb CRC: {culprits}")
+print(f"[bisect] CULPRIT OPTION(S) BREAKING __alloc_skb CRC: {culprits}", flush=True)
 PYEOF
       fi
       die "Aborting before full build due to kABI CRC break (__alloc_skb: got $GOT_SKB_CRC, expected $EXPECTED_SKB_CRC)."
