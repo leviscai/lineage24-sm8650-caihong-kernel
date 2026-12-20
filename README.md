@@ -27,16 +27,16 @@ Designed to deliver **official KernelSU**, **full kABI-safe Droidspaces containe
 - **Official KernelSU (`tiann/KernelSU`):** Built-in GKI 6.1 integration (`main` by default, or any custom tag/branch via workflow input).
 - **Droidspaces (Full GKI 6.1 kABI-safe set):**
   - Automatic GKI 6.1 `SYSVIPC` kABI padding patch (`001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch`, with `_1_2_3` and `_3_4_5` fallback selectors).
-  - Full namespace & container stack: `SYSVIPC`, `POSIX_MQUEUE`, `IPC_NS`, `PID_NS`, `USER_NS`, `DEVTMPFS`, `MACVLAN`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_MATCH_ADDRTYPE`, UFW/Fail2Ban netfilter & `IP_SET`, and `TMPFS` POSIX ACL/xattr.
+  - Full namespace & container stack: `SYSVIPC`, `POSIX_MQUEUE`, `IPC_NS`, `PID_NS`, `USER_NS`, `DEVTMPFS`, `MACVLAN`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_MATCH_ADDRTYPE`, UFW/Fail2Ban netfilter & `IP_SET`, `TMPFS` POSIX ACL/xattr, `FHANDLE` (for `systemd` inside containers), and `VXLAN`.
 
 ### Gaming & Synchronization
 - **NTSync (`/dev/ntsync`, optional, root-only):** Backported via [`WildKernels/kernel_patches`](https://github.com/WildKernels/kernel_patches) for Android 14 / 6.1. Uses standard root-only permissions (no `0666` or SELinux weakening).
 
 ### Audited Mainline Linux 6.1 Extras (`config/extras.conf`)
 Every option in `extras.conf` exists in mainline Linux 6.1 and is audited to preserve GKI 6.1 kABI compatibility:
-- **Networking:** `TCP BBR` + `FQ` default qdisc, `FQ_CODEL`, `CAKE`, `PIE`, `TCP Westwood`, `TTL`/`HL` targets, built-in `WireGuard`.
+- **Networking:** `TCP BBR` + `FQ` default qdisc, `FQ_CODEL`, `CAKE`, `PIE`, `TCP Westwood`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`.
 - **Storage & I/O:** `USB_UAS` (UASP for high-speed external USB-C drives), `Kyber` and `BFQ` I/O schedulers (runtime-selectable).
-- **Filesystems:** `NTFS3` (with LZX/XPRESS), `Btrfs`, `exFAT`, `SquashFS` (LZ4 + ZSTD), `CIFS` (SMB3), `NFSv4`.
+- **Filesystems:** `NTFS3` (with LZX/XPRESS), `Btrfs`, `exFAT`, `SquashFS` (LZ4 + ZSTD), `ISO9660` (`Joliet` + `ZISOFS`), `UDF`, `CIFS` (SMB3), `NFSv4`.
 - **Memory Management:** `MGLRU` (`CONFIG_LRU_GEN_ENABLED`), `THP` (`madvise`), and `DAMON` (`DAMON_PADDR` + `DAMON_RECLAIM`).
 - **Input & Peripherals:** `UHID`, `INPUT_UINPUT` (for Sunshine/Moonlight and virtual input), USB-Ethernet (`r8152`, `ax88179_178a`, `cdc_ether`, `rndis_host`), USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `cdc_acm`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo).
 
@@ -45,7 +45,7 @@ Every option in `extras.conf` exists in mainline Linux 6.1 and is audited to pre
 - **Caching & Determinism:** AOSP Clang toolchain cache, deterministic `KBUILD_BUILD_TIMESTAMP`/`USER`/`HOST` for maximum `ccache` hit rates, and `ld.lld` **ThinLTO cache** (`cache_size_bytes=2g:prune_after=168h`).
 - **Full LTO Runner Memory Boost:** Automatically configures 24 GB `zstd` ZRAM + up to 32 GB NVMe swapfile on GitHub runners when `lto_mode=full` is selected.
 - **Pre- & Post-Build Verification Gates:** Fail-fast `pahole` (BTF), `.config`, and kABI guard before compilation, followed by `scripts/verify_kmi.sh` (compiled `Image` banner/`vermagic` check, `symvers` CRC audit, GKI KMI symbol coverage, and `System.map` verification).
-- **Release Provenance & Diagnostics:** Publishes `AnyKernel3-*.zip`, `SHA256SUMS`, `build-info.json` (exact source commits, compiler, KMI status, run URL), and `check_device.sh` for 1-command on-device verification.
+- **Release Provenance & Helper Scripts:** Publishes `AnyKernel3-*.zip`, `SHA256SUMS`, `build-info.json` (exact source commits, compiler, KMI status, run URL), `check_device.sh`, and `99-caihong-tune.sh`.
 - **Maintenance Workflows:** Weekly/manual **Check Upstream Updates** workflow (no compile needed) and 1-click **Cleanup Build Caches**.
 
 ---
@@ -60,16 +60,20 @@ GKI 6.1 devices load prebuilt vendor modules from `vendor_dlkm`. Modifying core 
 
 ---
 
-## Installation & Post-Flash Check
+## Installation & Optional Helpers
 
 > **Disclaimer:** Flashing custom kernels carries inherent risk. Always back up your stock `boot` partition before flashing.
 
 1. Download the latest `AnyKernel3-caihong-*.zip` from the **Releases** page (or workflow **Artifacts**).
 2. Flash the `.zip` using **Kernel Flasher**, **Horizon Kernel Flasher**, or a compatible custom recovery over LineageOS 24+.
 3. Reboot and install the official **KernelSU Manager** app from [`tiann/KernelSU`](https://github.com/tiann/KernelSU/releases).
-4. *(Optional)* Verify all kernel features and vendor module health on-device using the bundled `check_device.sh`:
+4. *(Optional)* Verify all kernel features and vendor module health on-device:
    ```sh
    su -c sh check_device.sh
+   ```
+5. *(Optional)* Install the bundled KernelSU boot-time tuning script (`kyber` I/O for UFS 3.1, ZRAM `zstd`, `BBR` + `fq`, `MGLRU`, `THP madvise`, inotify/mmap limits — leaves stock `vm.swappiness` and `vm.dirty_*` untouched):
+   ```sh
+   su -c 'cp 99-caihong-tune.sh /data/adb/service.d/99-caihong-tune.sh && chmod 755 /data/adb/service.d/99-caihong-tune.sh'
    ```
 
 The AnyKernel3 package only updates the GKI `Image` inside `boot` and does not touch `vendor_boot`, `dtbo`, or `vendor_dlkm`.
@@ -92,7 +96,7 @@ The AnyKernel3 package only updates the GKI `Image` inside `boot` and does not t
 | `enable_ntsync` | `true` | Include root-only `/dev/ntsync` backport |
 | `lto_mode` | `thin` | `thin` (fast + ThinLTO cache), `full` (max opt + ZRAM/swap), `none` (quick test) |
 | `enable_o3` | `true` | Compile with Clang `-O3` (`false` = stock `-O2`) |
-| `create_release` | `true` | Publish flashable `.zip`, `SHA256SUMS`, `build-info.json`, and `check_device.sh` |
+| `create_release` | `true` | Publish flashable `.zip`, `SHA256SUMS`, `build-info.json`, and helper scripts |
 
 Additional workflows in the **Actions** tab:
 - **Check Upstream Updates** — compares latest LineageOS kernel/modules & KernelSU `HEAD` commits against your latest Release's `build-info.json` (runs weekly + on demand).
@@ -114,6 +118,7 @@ Additional workflows in the **Actions** tab:
 │   ├── droidspaces.conf        # All GKI 6.1 kABI-safe Droidspaces options
 │   └── extras.conf             # Audited mainline Linux 6.1 extras
 ├── scripts/
+│   ├── 99-caihong-tune.sh      # Optional KernelSU service.d boot tuning script
 │   ├── apply_droidspaces.sh    # Applies kABI padding patch & droidspaces.conf
 │   ├── apply_extras.sh         # Applies extras.conf & optional NTSync patches
 │   ├── build.sh                # Parallel clone, deterministic ccache, fail-fast checks & build

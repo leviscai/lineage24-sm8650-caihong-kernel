@@ -180,7 +180,7 @@ jobs:
           echo "KernelSU:       Official tiann/KernelSU (ref: ${KSU_REF})"
           echo "Droidspaces:    All GKI 6.1 ABI-safe options + ${KABI_PATCH}"
           echo "NTSync:         ${ENABLE_NTSYNC} (root-only /dev/ntsync)"
-          echo "Extras:         BBRv1+FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, Kyber/BFQ, NTFS3/Btrfs/exFAT/SquashFS, CIFS/NFSv4, UASP, UHID/UINPUT, MGLRU, THP(madvise), DAMON, USB-Eth/Serial/Gamepads"
+          echo "Extras:         BBRv1+FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, VXLAN, FHANDLE, Kyber/BFQ, NTFS3/Btrfs/exFAT/SquashFS/ISO9660/UDF, CIFS/NFSv4, UASP, UHID/UINPUT, MGLRU, THP(madvise), DAMON, USB-Eth/Serial/Gamepads"
           echo "LTO mode:       ${LTO_MODE} | -O3: ${ENABLE_O3}"
 
       - name: Build kernel Image
@@ -247,6 +247,7 @@ jobs:
             dist/SHA256SUMS
             dist/build-info.json
             dist/check_device.sh
+            dist/99-caihong-tune.sh
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -263,15 +264,16 @@ jobs:
             - **KMI / Vermagic Check:** `${{ steps.meta.outputs.kmi_status }}`
             - **Droidspaces:** All GKI 6.1 ABI-safe options + kABI patch (`${{ inputs.kabi_patch }}`)
             - **NTSync (root-only):** `${{ inputs.enable_ntsync }}`
-            - **Extras (kABI-safe):** BBRv1 + FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL Target, WireGuard, Kyber/BFQ, NTFS3/Btrfs/exFAT/SquashFS (ZSTD/LZ4), CIFS/NFSv4, UASP, UHID/UINPUT, MGLRU, THP (madvise), DAMON, USB-Ethernet/Serial & Gamepads
+            - **Extras (kABI-safe):** BBRv1 + FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL Target, WireGuard, VXLAN, FHANDLE, Kyber/BFQ, NTFS3/Btrfs/exFAT/SquashFS/ISO9660/UDF, CIFS/NFSv4, UASP, UHID/UINPUT, MGLRU, THP (madvise), DAMON, USB-Ethernet/Serial & Gamepads
             - **LTO:** `${{ inputs.lto_mode }}` | **-O3:** `${{ inputs.enable_o3 }}` | **Build Time:** `${{ steps.meta.outputs.build_elapsed }}`
             - **SHA256:** `${{ steps.meta.outputs.sha256 }}`
 
             > Flash via **Kernel Flasher / Horizon Kernel Flasher** or recovery over LineageOS 24+. Always back up your current `boot` partition first.
-            > After booting, you can verify all kernel features on-device with `su -c sh check_device.sh`.
+            > Optional helpers included: `check_device.sh` (post-flash verification) and `99-caihong-tune.sh` (KernelSU `/data/adb/service.d/` boot tuning script).
           files: |
             dist/*.zip
             dist/*.sha256
             dist/SHA256SUMS
             dist/build-info.json
             dist/check_device.sh
+            dist/99-caihong-tune.sh

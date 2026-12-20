@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Packages the compiled GKI 6.1 Image into a flashable AnyKernel3 zip,
-# generates build-info.json, bundles check_device.sh, and writes SHA256SUMS.
+# generates build-info.json, bundles helper scripts, and writes SHA256SUMS.
 # ==============================================================================
 set -euo pipefail
 
@@ -50,9 +50,10 @@ pushd "$AK3_DIR" >/dev/null
 zip -r9 "$ZIP_PATH" . -x '*.git*' 'README.md' '*placeholder'
 popd >/dev/null
 
-# Copy post-flash verification helper into dist/
+# Copy post-flash verification & KernelSU boot tuning helpers into dist/
 cp "$REPO_ROOT/scripts/check_device.sh" "$DIST_DIR/check_device.sh"
-chmod +x "$DIST_DIR/check_device.sh"
+cp "$REPO_ROOT/scripts/99-caihong-tune.sh" "$DIST_DIR/99-caihong-tune.sh"
+chmod +x "$DIST_DIR/check_device.sh" "$DIST_DIR/99-caihong-tune.sh"
 
 ZIP_SHA256="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
 IMAGE_SHA256="$(sha256sum "$IMAGE_PATH" | awk '{print $1}')"
@@ -109,7 +110,7 @@ PYEOF
 
 pushd "$DIST_DIR" >/dev/null
 sha256sum "$ZIP_NAME" > "${ZIP_NAME}.sha256"
-sha256sum "$ZIP_NAME" "build-info.json" "check_device.sh" > "SHA256SUMS"
+sha256sum "$ZIP_NAME" "build-info.json" "check_device.sh" "99-caihong-tune.sh" > "SHA256SUMS"
 popd >/dev/null
 
 echo "[pack] Done!"

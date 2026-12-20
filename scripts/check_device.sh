@@ -66,21 +66,27 @@ fi
 echo ""
 echo "[4] Droidspaces & kABI Guards (/proc/config.gz)"
 if [ -r /proc/config.gz ] && command -v zcat >/dev/null 2>&1; then
-  CFG="$(zcat /proc/config.gz 2>/dev/null || true)"
-  for opt in CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE CONFIG_IPC_NS CONFIG_PID_NS CONFIG_USER_NS CONFIG_DEVTMPFS CONFIG_MACVLAN CONFIG_IP6_NF_NAT CONFIG_TMPFS_XATTR CONFIG_KSU; do
-    if printf "%s\n" "$CFG" | grep -q "^${opt}=y$"; then
-      ok "$opt=y"
-    else
-      fail "$opt is NOT enabled"
-    fi
-  done
-  for bad in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_KSM; do
-    if printf "%s\n" "$CFG" | grep -q "^${bad}=y$"; then
-      fail "kABI-unsafe option enabled: $bad=y"
-    else
-      ok "kABI guard: $bad disabled"
-    fi
-  done
+  CFG_TMP="/dev/.caihong_cfg_$$"
+  zcat /proc/config.gz > "$CFG_TMP" 2>/dev/null || true
+  if [ -s "$CFG_TMP" ]; then
+    for opt in CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE CONFIG_IPC_NS CONFIG_PID_NS CONFIG_USER_NS CONFIG_DEVTMPFS CONFIG_MACVLAN CONFIG_IP6_NF_NAT CONFIG_TMPFS_XATTR CONFIG_KSU; do
+      if grep -q "^${opt}=y$" "$CFG_TMP"; then
+        ok "$opt=y"
+      else
+        fail "$opt is NOT enabled"
+      fi
+    done
+    for bad in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS CONFIG_KSM; do
+      if grep -q "^${bad}=y$" "$CFG_TMP"; then
+        fail "kABI-unsafe option enabled: $bad=y"
+      else
+        ok "kABI guard: $bad disabled"
+      fi
+    done
+  else
+    warn "Failed to decompress /proc/config.gz"
+  fi
+  rm -f "$CFG_TMP"
 else
   warn "/proc/config.gz unreadable (run as root with su -c)"
 fi
@@ -123,8 +129,7 @@ if [ -r /sys/kernel/mm/transparent_hugepage/enabled ]; then
 fi
 if [ -r /sys/block/zram0/comp_algorithm ]; then
   ZALG="$(cat /sys/block/zram0/comp_algorithm)"
-  ZSIZE="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
-  ZMB="$((ZSIZE / 1024 / 1024))"
+  ZMB="$(awk '{printf "%.0f", $1/1048576}' /sys/block/zram0/disksize 2>/dev/null || echo 'n/a')"
   SWAP="$(cat /proc/sys/vm/swappiness 2>/dev/null || echo 'n/a')"
   ok "ZRAM: ${ZMB}MB | alg: $ZALG | swappiness=$SWAP"
 fi
