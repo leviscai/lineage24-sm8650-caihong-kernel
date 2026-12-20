@@ -1,0 +1,11 @@
+# Build workspace & outputs
+work/
+out/
+toolchain/
+dist/
+*.zip
+*.img
+*.log
+.ccache/
+.thinlto-cache/
+.DS_Store

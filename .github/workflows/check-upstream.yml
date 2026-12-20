@@ -1,0 +1,110 @@
+name: Check Upstream Updates
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Every Monday at 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      lineage_branch:
+        description: "LineageOS 24+ branch to check (empty = device.conf default)"
+        type: string
+        required: false
+        default: ""
+      ksu_ref:
+        description: "Official tiann/KernelSU branch to check (empty = device.conf default)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check LineageOS & KernelSU upstream commits
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Compare upstream HEADs against latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_LINEAGE_BRANCH: ${{ inputs.lineage_branch }}
+          INPUT_KSU_REF: ${{ inputs.ksu_ref }}
+        run: |
+          set -euo pipefail
+
+          # shellcheck source=device.conf
+          source device.conf
+          [ -n "$INPUT_LINEAGE_BRANCH" ] && LINEAGE_BRANCH="$INPUT_LINEAGE_BRANCH"
+          [ -n "$INPUT_KSU_REF" ] && KSU_REF="$INPUT_KSU_REF"
+
+          get_head() {
+            local sha
+            sha="$(git ls-remote "$1" "refs/heads/$2" | awk '{print $1}' | head -n 1)"
+            [ -n "$sha" ] || sha="$(git ls-remote "$1" "refs/tags/$2^{}" | awk '{print $1}' | head -n 1)"
+            [ -n "$sha" ] || sha="$(git ls-remote "$1" "refs/tags/$2" | awk '{print $1}' | head -n 1)"
+            printf '%s' "$sha"
+          }
+
+          UP_KERNEL="$(get_head "$KERNEL_REPO" "$LINEAGE_BRANCH")"
+          [ -n "$UP_KERNEL" ] || { echo "ERROR: Could not resolve $LINEAGE_BRANCH in $KERNEL_REPO" >&2; exit 1; }
+
+          UP_MODULES="none"
+          if [ -n "${MODULES_REPO:-}" ]; then
+            UP_MODULES="$(get_head "$MODULES_REPO" "$LINEAGE_BRANCH")"
+            [ -n "$UP_MODULES" ] || UP_MODULES="unknown"
+          fi
+
+          UP_KSU="$(get_head "$KSU_REPO" "$KSU_REF")"
+          [ -n "$UP_KSU" ] || { echo "ERROR: Could not resolve $KSU_REF in $KSU_REPO" >&2; exit 1; }
+
+          REL_TAG="none"
+          REL_KERNEL="unknown"
+          REL_MODULES="unknown"
+          REL_KSU="unknown"
+
+          if LATEST_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" 2>/dev/null)"; then
+            REL_TAG="$(printf '%s' "$LATEST_JSON" | jq -r '.tag_name // "none"')"
+            BUILD_INFO_URL="$(printf '%s' "$LATEST_JSON" | jq -r '.assets[] | select(.name == "build-info.json") | .browser_download_url' | head -n 1)"
+            if [ -n "$BUILD_INFO_URL" ]; then
+              if INFO="$(curl -fsSL "$BUILD_INFO_URL" 2>/dev/null)"; then
+                REL_KERNEL="$(printf '%s' "$INFO" | jq -r '.commits.kernel // "unknown"')"
+                REL_MODULES="$(printf '%s' "$INFO" | jq -r '.commits.modules // "unknown"')"
+                REL_KSU="$(printf '%s' "$INFO" | jq -r '.commits.kernelsu // "unknown"')"
+              fi
+            fi
+          fi
+
+          cmp_status() {
+            if [ "$2" = "none" ]; then
+              echo "➖ skipped"
+            elif [ "$1" = "unknown" ] || [ -z "$1" ]; then
+              echo "ℹ️ no baseline"
+            elif [ "$1" = "$2" ]; then
+              echo "✅ up to date"
+            else
+              echo "🔔 update available"
+            fi
+          }
+
+          ST_KERNEL="$(cmp_status "$REL_KERNEL" "$UP_KERNEL")"
+          ST_MODULES="$(cmp_status "$REL_MODULES" "$UP_MODULES")"
+          ST_KSU="$(cmp_status "$REL_KSU" "$UP_KSU")"
+
+          {
+            echo "## Upstream Update Check (\`${DEVICE_CODENAME}\` / \`${LINEAGE_BRANCH}\`)"
+            echo ""
+            echo "Latest published release: \`${REL_TAG}\`"
+            echo ""
+            echo "| Component | Released Commit | Upstream HEAD | Status |"
+            echo "| --- | --- | --- | --- |"
+            echo "| Kernel (\`${LINEAGE_BRANCH}\`) | \`${REL_KERNEL:0:12}\` | \`${UP_KERNEL:0:12}\` | ${ST_KERNEL} |"
+            echo "| Modules (\`${LINEAGE_BRANCH}\`) | \`${REL_MODULES:0:12}\` | \`${UP_MODULES:0:12}\` | ${ST_MODULES} |"
+            echo "| KernelSU (\`${KSU_REF}\`) | \`${REL_KSU:0:12}\` | \`${UP_KSU:0:12}\` | ${ST_KSU} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Kernel:  released=${REL_KERNEL:0:12} upstream=${UP_KERNEL:0:12} (${ST_KERNEL})"
+          echo "Modules: released=${REL_MODULES:0:12} upstream=${UP_MODULES:0:12} (${ST_MODULES})"
+          echo "KSU:     released=${REL_KSU:0:12} upstream=${UP_KSU:0:12} (${ST_KSU})"

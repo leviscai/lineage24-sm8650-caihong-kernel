@@ -1,0 +1,449 @@
+name: Build LineageOS 24+ GKI 6.1 Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      lineage_branch:
+        description: "LineageOS 24+ branch (e.g. lineage-24.0)"
+        type: string
+        required: true
+        default: "lineage-24.0"
+      kernel_ref:
+        description: "Optional kernel commit SHA or tag (empty = branch HEAD)"
+        type: string
+        required: false
+        default: ""
+      ksu_ref:
+        description: "Official tiann/KernelSU branch or tag (default: main)"
+        type: string
+        required: true
+        default: "main"
+      kabi_patch:
+        description: "Droidspaces kABI padding patch (switch slot if bootloop)"
+        type: choice
+        required: true
+        default: "001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch"
+        options:
+          - "001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch"
+          - "001.GKI-below-6.12-fix_sysvipc_kabi_1_2_3.patch"
+          - "001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch"
+      enable_ntsync:
+        description: "Enable NTSync backport (root-only /dev/ntsync)"
+        type: boolean
+        required: false
+        default: true
+      lto_mode:
+        description: "LTO mode (thin = fast + cache, full = max opt, none = quickest test)"
+        type: choice
+        required: true
+        default: "thin"
+        options:
+          - "thin"
+          - "full"
+          - "none"
+      enable_o3:
+        description: "Experimental: compile kernel with Clang -O3 (default: stock -O2)"
+        type: boolean
+        required: false
+        default: false
+      create_release:
+        description: "Publish AnyKernel3 zip, config.diff, build-info.json & SHA256SUMS to GitHub Releases"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  # Serialized per repo because all branches share the rolling `build-cache` release
+  group: build-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ inputs.lineage_branch }} | KernelSU)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    outputs:
+      device_name: ${{ steps.meta.outputs.device_name }}
+      device_codename: ${{ steps.meta.outputs.device_codename }}
+      soc_name: ${{ steps.meta.outputs.soc_name }}
+      kernel_release: ${{ steps.meta.outputs.kernel_release }}
+      kernel_commit: ${{ steps.meta.outputs.kernel_commit }}
+      modules_commit: ${{ steps.meta.outputs.modules_commit }}
+      ksu_commit: ${{ steps.meta.outputs.ksu_commit }}
+      kmi_status: ${{ steps.meta.outputs.kmi_status }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
+      build_elapsed: ${{ steps.meta.outputs.build_elapsed }}
+      sha256: ${{ steps.meta.outputs.sha256 }}
+      image_sha256: ${{ steps.meta.outputs.image_sha256 }}
+
+    env:
+      LINEAGE_BRANCH: ${{ inputs.lineage_branch }}
+      KERNEL_REF: ${{ inputs.kernel_ref }}
+      KSU_REF: ${{ inputs.ksu_ref }}
+      KABI_PATCH: ${{ inputs.kabi_patch }}
+      ENABLE_NTSYNC: ${{ inputs.enable_ntsync }}
+      LTO_MODE: ${{ inputs.lto_mode }}
+      ENABLE_O3: ${{ inputs.enable_o3 }}
+      USE_CCACHE: "1"
+      CCACHE_MAXSIZE: "4G"
+      CACHE_TAG: "build-cache"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Prepare fast NVMe workspace, ZRAM & build dependencies
+        run: |
+          set -euo pipefail
+
+          # 1. Pick fastest storage: prefer ephemeral /mnt NVMe (>=40G free) to skip slow 80s root cleanup
+          MNT_AVAIL_GB="$(df -BG --output=avail /mnt 2>/dev/null | tail -n 1 | tr -dc '0-9' || echo 0)"
+          if [ "${MNT_AVAIL_GB:-0}" -ge 40 ]; then
+            BASE_FAST="/mnt/kbuild"
+            sudo mkdir -p "$BASE_FAST"
+            sudo chown "$(id -u):$(id -g)" "$BASE_FAST"
+            SWAP_BASE="/mnt"
+            NEED_CLEANUP=0
+            echo "[env] Using fast ephemeral NVMe at $BASE_FAST (${MNT_AVAIL_GB}G free) — skipping root cleanup."
+          else
+            BASE_FAST="${GITHUB_WORKSPACE}"
+            SWAP_BASE="/"
+            NEED_CLEANUP=1
+            echo "[env] Using workspace at $BASE_FAST (running root cleanup in background)..."
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL &
+            CLEAN_PID=$!
+          fi
+
+          WORK_DIR="${BASE_FAST}/work"
+          CCACHE_DIR="${BASE_FAST}/.ccache"
+          THINLTO_CACHE_DIR="${BASE_FAST}/.thinlto-cache"
+          mkdir -p "$WORK_DIR" "$CCACHE_DIR" "$THINLTO_CACHE_DIR"
+          {
+            echo "WORK_DIR=${WORK_DIR}"
+            echo "CCACHE_DIR=${CCACHE_DIR}"
+            echo "THINLTO_CACHE_DIR=${THINLTO_CACHE_DIR}"
+          } >> "$GITHUB_ENV"
+
+          # 2. Configure optimal ZRAM in ALL LTO modes (zstd 24G for Full LTO, lz4 16G for Thin/None)
+          (
+            sudo swapoff -a || true
+            sudo rm -f /swapfile /mnt/swapfile || true
+
+            if sudo modprobe zram num_devices=1 2>/dev/null || [ -d /sys/block/zram0 ]; then
+              echo 1 | sudo tee /sys/block/zram0/reset >/dev/null 2>&1 || true
+              if [ "$LTO_MODE" = "full" ]; then
+                ALGS="zstd lz4"
+                ZRAM_SIZE="24G"
+              else
+                ALGS="lz4 zstd"
+                ZRAM_SIZE="16G"
+              fi
+              for alg in $ALGS; do
+                if grep -q "$alg" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+                  echo "$alg" | sudo tee /sys/block/zram0/comp_algorithm >/dev/null
+                  break
+                fi
+              done
+              echo "$ZRAM_SIZE" | sudo tee /sys/block/zram0/disksize >/dev/null
+              sudo mkswap /dev/zram0 >/dev/null
+              sudo swapon -p 100 /dev/zram0
+            fi
+
+            if [ "$LTO_MODE" = "full" ]; then
+              AVAIL_GB="$(df -BG --output=avail "$SWAP_BASE" | tail -n 1 | tr -dc '0-9')"
+              if   [ "$AVAIL_GB" -ge 55 ]; then SWAP_GB=24
+              elif [ "$AVAIL_GB" -ge 35 ]; then SWAP_GB=16
+              else SWAP_GB=8
+              fi
+              SWAP_FILE="${SWAP_BASE%/}/swapfile"
+              sudo fallocate -l "${SWAP_GB}G" "$SWAP_FILE" || sudo dd if=/dev/zero of="$SWAP_FILE" bs=1M count="$((SWAP_GB * 1024))" status=none
+              sudo chmod 600 "$SWAP_FILE"
+              sudo mkswap "$SWAP_FILE" >/dev/null
+              sudo swapon -p 10 "$SWAP_FILE"
+            fi
+
+            sudo sysctl -w \
+              vm.swappiness=100 \
+              vm.page-cluster=0 \
+              vm.vfs_cache_pressure=50 \
+              vm.dirty_ratio=40 \
+              vm.dirty_background_ratio=10 >/dev/null
+          ) &
+          ZRAM_PID=$!
+
+          # 3. Install build dependencies concurrently with ZRAM/cleanup
+          sudo apt-get update -qq -o Acquire::Languages=none
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc bison build-essential ccache cpio curl dwarves flex git \
+            libelf-dev libssl-dev lz4 python3 tar unzip xz-utils zip zstd
+
+          wait "$ZRAM_PID"
+          [ "$NEED_CLEANUP" -eq 1 ] && wait "$CLEAN_PID"
+
+          echo "Runner CPU cores: $(nproc) | RAM: $(free -h | awk '/^Mem:/ {print $2}')"
+          pahole --version
+          swapon --show
+          df -h "$WORK_DIR"
+
+      - name: Restore rolling caches from GitHub Release (parallel zstd)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TC_HASH="$(sha256sum scripts/setup_toolchain.sh | cut -c1-12)"
+          TC_ASSET="aosp-clang-${TC_HASH}.tar.zst"
+          CC_ASSET="ccache-${LINEAGE_BRANCH}-${LTO_MODE}-o3_${ENABLE_O3}.tar.zst"
+          TL_ASSET="thinlto-${LINEAGE_BRANCH}-${TC_HASH}-o3_${ENABLE_O3}.tar.zst"
+
+          {
+            echo "TC_ASSET=${TC_ASSET}"
+            echo "CC_ASSET=${CC_ASSET}"
+            echo "TL_ASSET=${TL_ASSET}"
+          } >> "$GITHUB_ENV"
+
+          if ! gh release view "$CACHE_TAG" >/dev/null 2>&1; then
+            echo "[cache] Rolling release '$CACHE_TAG' not created yet (first run)."
+            echo "TC_CACHED=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          TMP_DL="${WORK_DIR}/.cache-dl"
+          mkdir -p "$TMP_DL" "$WORK_DIR/toolchain"
+
+          restore_asset() {
+            local asset="$1"
+            local dest="$2"
+            if gh release download "$CACHE_TAG" -p "$asset" -D "$TMP_DL" >/dev/null 2>&1 && [ -s "$TMP_DL/$asset" ]; then
+              tar -I "zstd -d -T0" -xf "$TMP_DL/$asset" -C "$dest"
+              rm -f "$TMP_DL/$asset"
+              echo "[cache] Restored $asset"
+              return 0
+            fi
+            return 1
+          }
+
+          PIDS=()
+          (
+            if restore_asset "$TC_ASSET" "$WORK_DIR/toolchain"; then
+              echo "TC_CACHED=1" > "$TMP_DL/tc.flag"
+            else
+              echo "TC_CACHED=0" > "$TMP_DL/tc.flag"
+            fi
+          ) & PIDS+=($!)
+
+          ( restore_asset "$CC_ASSET" "$CCACHE_DIR" || echo "[cache] No prior $CC_ASSET (cold ccache)" ) & PIDS+=($!)
+
+          if [ "$LTO_MODE" = "thin" ]; then
+            ( restore_asset "$TL_ASSET" "$THINLTO_CACHE_DIR" || echo "[cache] No prior $TL_ASSET (cold ThinLTO)" ) & PIDS+=($!)
+          fi
+
+          for pid in "${PIDS[@]}"; do
+            wait "$pid"
+          done
+
+          cat "$TMP_DL/tc.flag" >> "$GITHUB_ENV"
+          rm -rf "$TMP_DL"
+
+      - name: Show selected build configuration
+        run: |
+          source device.conf
+          echo "Device:         ${DEVICE_NAME} (${DEVICE_CODENAME} / ${SOC_NAME})"
+          echo "LineageOS:      ${LINEAGE_BRANCH} (kernel: ${KERNEL_REF:-HEAD})"
+          echo "KernelSU:       ${KSU_REPO} (ref: ${KSU_REF})"
+          echo "Droidspaces:    config/droidspaces.conf + ${KABI_PATCH}"
+          echo "Extras:         config/extras.conf | NTSync: ${ENABLE_NTSYNC}"
+          echo "LTO mode:       ${LTO_MODE} | -O3: ${ENABLE_O3}"
+          echo "Workspace:      ${WORK_DIR}"
+
+      - name: Build kernel Image
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/build.sh
+
+      - name: Verify KMI, vermagic, BTF & symbol CRCs
+        run: ./scripts/verify_kmi.sh
+
+      - name: Package reproducible AnyKernel3 zip & build metadata
+        run: ./scripts/pack_anykernel.sh
+
+      - name: Save rolling caches to GitHub Release (parallel zstd)
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$CACHE_TAG" >/dev/null 2>&1; then
+            gh release create "$CACHE_TAG" \
+              --prerelease \
+              --title "Build Cache (Auto-managed)" \
+              --notes "Rolling zstd build caches (AOSP Clang, ccache, ThinLTO). Safe to delete via Cleanup Build Caches workflow."
+          fi
+
+          TMP_UP="${WORK_DIR}/.cache-up"
+          mkdir -p "$TMP_UP"
+          PIDS=()
+
+          if [ "${TC_CACHED:-0}" != "1" ] && [ -x "$WORK_DIR/toolchain/bin/clang" ]; then
+            (
+              echo "[cache] Packing $TC_ASSET..."
+              tar -I "zstd -T0 -3" -cf "$TMP_UP/$TC_ASSET" -C "$WORK_DIR/toolchain" .
+            ) & PIDS+=($!)
+          fi
+
+          if [ -d "$CCACHE_DIR" ] && [ -n "$(ls -A "$CCACHE_DIR" 2>/dev/null)" ]; then
+            (
+              echo "[cache] Packing $CC_ASSET..."
+              tar -I "zstd -T0 -3" -cf "$TMP_UP/$CC_ASSET" -C "$CCACHE_DIR" .
+            ) & PIDS+=($!)
+          fi
+
+          if [ "$LTO_MODE" = "thin" ] && [ -d "$THINLTO_CACHE_DIR" ] && [ -n "$(ls -A "$THINLTO_CACHE_DIR" 2>/dev/null)" ]; then
+            (
+              echo "[cache] Packing $TL_ASSET..."
+              tar -I "zstd -T0 -3" -cf "$TMP_UP/$TL_ASSET" -C "$THINLTO_CACHE_DIR" .
+            ) & PIDS+=($!)
+          fi
+
+          for pid in "${PIDS[@]}"; do
+            wait "$pid"
+          done
+
+          UPLOAD_FILES=()
+          for f in "$TMP_UP"/*.tar.zst; do
+            [ -f "$f" ] || continue
+            size_mb=$(( $(stat -c%s "$f") / 1048576 ))
+            if [ "$size_mb" -ge 1950 ]; then
+              echo "[cache] WARN: $(basename "$f") is ${size_mb}MB (>=1950MB GitHub limit), skipping upload."
+            else
+              echo "[cache] Ready: $(basename "$f") (${size_mb}MB)"
+              UPLOAD_FILES+=("$f")
+            fi
+          done
+
+          if [ "${#UPLOAD_FILES[@]}" -gt 0 ]; then
+            gh release upload "$CACHE_TAG" "${UPLOAD_FILES[@]}" --clobber
+            echo "[cache] Updated rolling release '$CACHE_TAG'."
+            # Auto-prune stale aosp-clang-* & thinlto-* tarballs when setup_toolchain.sh changes
+            if [ "${TC_CACHED:-0}" != "1" ]; then
+              ALL_ASSETS="$(gh release view "$CACHE_TAG" --json assets -q '.assets[].name' 2>/dev/null || true)"
+              while read -r old_asset; do
+                [ -z "$old_asset" ] && continue
+                if [[ "$old_asset" == aosp-clang-*.tar.zst && "$old_asset" != "$TC_ASSET" ]] ||                    [[ "$old_asset" == "thinlto-${LINEAGE_BRANCH}-"*"-o3_${ENABLE_O3}.tar.zst" && "$old_asset" != "$TL_ASSET" ]]; then
+                  echo "[cache] Pruning stale toolchain/ThinLTO asset: $old_asset"
+                  gh release delete-asset "$CACHE_TAG" "$old_asset" --yes || true
+                fi
+              done <<< "$ALL_ASSETS"
+            fi
+          fi
+          rm -rf "$TMP_UP"
+
+      - name: Export build metadata
+        id: meta
+        run: |
+          source "${WORK_DIR}/build_meta.env"
+          {
+            echo "device_name=${DEVICE_NAME}"
+            echo "device_codename=${DEVICE_CODENAME}"
+            echo "soc_name=${SOC_NAME}"
+            echo "kernel_release=${KERNEL_RELEASE}"
+            echo "kernel_commit=${KERNEL_COMMIT:0:12}"
+            echo "modules_commit=${MODULES_COMMIT:0:12}"
+            echo "ksu_commit=${KSU_COMMIT:0:12}"
+            echo "kmi_status=${KMI_CHECK_STATUS:-n/a}"
+            echo "zip_name=${ZIP_NAME}"
+            echo "build_elapsed=${BUILD_ELAPSED}"
+            echo "ccache_summary=${CCACHE_SUMMARY}"
+            echo "sha256=${ZIP_SHA256}"
+            echo "image_sha256=${IMAGE_SHA256}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Write GitHub Step Summary
+        if: always()
+        run: |
+          {
+            echo "## LineageOS 24+ (\`${{ steps.meta.outputs.device_codename || 'kernel' }}\`) Build Summary"
+            echo ""
+            echo "- **Kernel Release:** \`${{ steps.meta.outputs.kernel_release || 'failed' }}\`"
+            echo "- **Source Commits:** kernel \`${{ steps.meta.outputs.kernel_commit || 'n/a' }}\` | modules \`${{ steps.meta.outputs.modules_commit || 'n/a' }}\` | KernelSU \`${{ steps.meta.outputs.ksu_commit || 'n/a' }}\`"
+            echo "- **KMI / Vermagic / BTF Check:** \`${{ steps.meta.outputs.kmi_status || 'n/a' }}\`"
+            echo "- **Build Time:** \`${{ steps.meta.outputs.build_elapsed || 'n/a' }}\`"
+            echo "- **LTO Mode:** \`${{ inputs.lto_mode }}\` | **-O3:** \`${{ inputs.enable_o3 }}\`"
+            echo "- **ccache:** \`${{ steps.meta.outputs.ccache_summary || 'n/a' }}\`"
+            echo "- **AnyKernel3 ZIP:** \`${{ steps.meta.outputs.zip_name || 'n/a' }}\`"
+            echo "- **ZIP SHA256:** \`${{ steps.meta.outputs.sha256 || 'n/a' }}\`"
+            echo "- **Image SHA256:** \`${{ steps.meta.outputs.image_sha256 || 'n/a' }}\`"
+            echo ""
+            if [ -f "${WORK_DIR}/kmi_report.md" ]; then
+              echo "### KMI, Vermagic & BTF Verification"
+              echo ""
+              cat "${WORK_DIR}/kmi_report.md"
+              echo ""
+            fi
+            if [ -f "${WORK_DIR}/config_summary.md" ]; then
+              echo "### Verified Kernel Config Flags"
+              echo ""
+              cat "${WORK_DIR}/config_summary.md"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.meta.outputs.device_codename }}-${{ inputs.lineage_branch }}-${{ github.run_number }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS
+            dist/build-info.json
+            dist/config.diff
+            dist/check_device.sh
+            dist/99-*-tune.sh
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: ${{ inputs.create_release }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.device_codename }}-${{ inputs.lineage_branch }}-${{ github.run_number }}
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.build.outputs.device_codename }}-${{ inputs.lineage_branch }}-${{ github.run_number }}
+          name: "${{ needs.build.outputs.device_name }} (${{ needs.build.outputs.device_codename }}) | ${{ needs.build.outputs.kernel_release }} | KernelSU + Droidspaces"
+          body: |
+            ### LineageOS 24+ (${{ needs.build.outputs.device_name }} / `${{ needs.build.outputs.device_codename }}` / `${{ needs.build.outputs.soc_name }}`)
+            - **Kernel Release:** `${{ needs.build.outputs.kernel_release }}`
+            - **LineageOS Branch:** `${{ inputs.lineage_branch }}` (kernel `${{ needs.build.outputs.kernel_commit }}`, modules `${{ needs.build.outputs.modules_commit }}`)
+            - **KernelSU:** Official `tiann/KernelSU` (`${{ inputs.ksu_ref }}` @ `${{ needs.build.outputs.ksu_commit }}`)
+            - **KMI / Vermagic / BTF Check:** `${{ needs.build.outputs.kmi_status }}`
+            - **Droidspaces:** `config/droidspaces.conf` + kABI patch (`${{ inputs.kabi_patch }}`)
+            - **NTSync (root-only):** `${{ inputs.enable_ntsync }}`
+            - **Extras:** `config/extras.conf` (exact delta in attached `config.diff`)
+            - **LTO:** `${{ inputs.lto_mode }}` | **-O3:** `${{ inputs.enable_o3 }}` | **Build Time:** `${{ needs.build.outputs.build_elapsed }}`
+            - **ZIP SHA256:** `${{ needs.build.outputs.sha256 }}`
+            - **Image SHA256:** `${{ needs.build.outputs.image_sha256 }}`
+
+            > Flash via **Kernel Flasher / Horizon Kernel Flasher** or recovery over LineageOS 24+. Always back up your current `boot` partition first.
+            > Included helpers & audit files: `config.diff` (`diffconfig` vs stock), `build-info.json`, `SHA256SUMS`, `check_device.sh`, and `99-${{ needs.build.outputs.device_codename }}-tune.sh`.
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS
+            dist/build-info.json
+            dist/config.diff
+            dist/check_device.sh
+            dist/99-*-tune.sh
