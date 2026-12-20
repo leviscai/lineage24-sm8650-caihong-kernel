@@ -138,37 +138,7 @@ log "Capturing stock baseline config.base from: ${DEFCONFIG_TARGETS[*]}"
 make "${MAKE_ARGS[@]}" "${DEFCONFIG_TARGETS[@]}"
 cp "$OUT_DIR/.config" "$WORK_DIR/config.base"
 
-# 4. Apply Droidspaces kABI patch + ABI-safe GKI options
-KABI_PATCH="$KABI_PATCH" "$REPO_ROOT/scripts/apply_droidspaces.sh" "$KERNEL_DIR" "$REPO_ROOT/config/droidspaces.conf"
-
-# 5. Apply audited kABI-safe extras + optional NTSync (root-only)
-ENABLE_NTSYNC="$ENABLE_NTSYNC" "$REPO_ROOT/scripts/apply_extras.sh" "$KERNEL_DIR" "$REPO_ROOT/config/extras.conf"
-
-# 6. Integrate official KernelSU
-KSU_REF="$KSU_REF" "$REPO_ROOT/scripts/setup_ksu.sh" "$KERNEL_DIR"
-KSU_COMMIT="$(git -C "$KERNEL_DIR/KernelSU" rev-parse HEAD 2>/dev/null || echo "$KSU_REF")"
-
-# 7. Configure LTO mode
-log "Configuring LTO=$LTO_MODE..."
-case "$LTO_MODE" in
-  none)
-    set_defconfig_opt "$DEFCONFIG" "CONFIG_LTO_CLANG_THIN" "n"
-    set_defconfig_opt "$DEFCONFIG" "CONFIG_LTO_CLANG_FULL" "n"
-    set_defconfig_opt "$DEFCONFIG" "CONFIG_LTO_NONE" "y"
-    ;;
-  full)
-    set_defconfig_opt "$DEFCONFIG" "CONFIG_LTO_CLANG_THIN" "n"
-    set_defconfig_opt "$DEFCONFIG" "CONFIG_LTO_NONE" "n"
-    set_defconfig_opt "$DEFCONFIG" "CONFIG_LTO_CLANG_FULL" "y"
-    ;;
-  thin)
-    set_defconfig_opt "$DEFCONFIG" "CONFIG_LTO_CLANG_FULL" "n"
-    set_defconfig_opt "$DEFCONFIG" "CONFIG_LTO_NONE" "n"
-    set_defconfig_opt "$DEFCONFIG" "CONFIG_LTO_CLANG_THIN" "y"
-    ;;
-esac
-
-# 8. Compiler flags, ccache & ThinLTO cache wrapper
+# 4. Compiler flags, ccache & ThinLTO cache wrapper
 if is_true "$ENABLE_O3"; then
   log "Compiler optimization: -O3 (via KCFLAGS)"
   export KCFLAGS="-O3"
@@ -205,8 +175,42 @@ EOF
   MAKE_ARGS+=(LD="$LD_WRAPPER")
 fi
 
-log "Generating final .config from: ${DEFCONFIG_TARGETS[*]}"
-make "${MAKE_ARGS[@]}" "${DEFCONFIG_TARGETS[@]}"
+# 5. Apply patches & config layers directly onto merged $OUT_DIR/.config
+#    (strictly AFTER vendor defconfig fragments so fragments cannot overwrite them)
+TARGET_CFG="$OUT_DIR/.config"
+
+KABI_PATCH="$KABI_PATCH" TARGET_CONFIG="$TARGET_CFG" \
+  "$REPO_ROOT/scripts/apply_droidspaces.sh" "$KERNEL_DIR" "$REPO_ROOT/config/droidspaces.conf"
+
+ENABLE_NTSYNC="$ENABLE_NTSYNC" TARGET_CONFIG="$TARGET_CFG" \
+  "$REPO_ROOT/scripts/apply_extras.sh" "$KERNEL_DIR" "$REPO_ROOT/config/extras.conf"
+
+KSU_REF="$KSU_REF" TARGET_CONFIG="$TARGET_CFG" \
+  "$REPO_ROOT/scripts/setup_ksu.sh" "$KERNEL_DIR"
+KSU_COMMIT="$(git -C "$KERNEL_DIR/KernelSU" rev-parse HEAD 2>/dev/null || echo "$KSU_REF")"
+
+# 6. Configure LTO mode
+log "Configuring LTO=$LTO_MODE..."
+case "$LTO_MODE" in
+  none)
+    set_defconfig_opt "$TARGET_CFG" "CONFIG_LTO_CLANG_THIN" "n"
+    set_defconfig_opt "$TARGET_CFG" "CONFIG_LTO_CLANG_FULL" "n"
+    set_defconfig_opt "$TARGET_CFG" "CONFIG_LTO_NONE" "y"
+    ;;
+  full)
+    set_defconfig_opt "$TARGET_CFG" "CONFIG_LTO_CLANG_THIN" "n"
+    set_defconfig_opt "$TARGET_CFG" "CONFIG_LTO_NONE" "n"
+    set_defconfig_opt "$TARGET_CFG" "CONFIG_LTO_CLANG_FULL" "y"
+    ;;
+  thin)
+    set_defconfig_opt "$TARGET_CFG" "CONFIG_LTO_CLANG_FULL" "n"
+    set_defconfig_opt "$TARGET_CFG" "CONFIG_LTO_NONE" "n"
+    set_defconfig_opt "$TARGET_CFG" "CONFIG_LTO_CLANG_THIN" "y"
+    ;;
+esac
+
+log "Resolving final .config dependencies via olddefconfig..."
+make "${MAKE_ARGS[@]}" olddefconfig
 
 if [ -f "$KERNEL_DIR/scripts/diffconfig" ]; then
   python3 "$KERNEL_DIR/scripts/diffconfig" "$WORK_DIR/config.base" "$OUT_DIR/.config" > "$WORK_DIR/config.diff" || true

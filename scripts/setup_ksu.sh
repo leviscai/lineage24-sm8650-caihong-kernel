@@ -11,7 +11,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 load_device_conf
 
 KERNEL_DIR="${1:?Usage: $0 <kernel_dir>}"
-DEFCONFIG="$KERNEL_DIR/arch/arm64/configs/$DEFCONFIG_BASE"
+DEFCONFIG="${TARGET_CONFIG:-$KERNEL_DIR/arch/arm64/configs/$DEFCONFIG_BASE}"
 
 [ -f "$DEFCONFIG" ] || die "$DEFCONFIG not found."
 

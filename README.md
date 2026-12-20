@@ -30,15 +30,15 @@ Delivers **official KernelSU**, **full kABI-safe Droidspaces container support**
   - Full namespace & container stack: `SYSVIPC`, `POSIX_MQUEUE`, `IPC_NS`, `PID_NS`, `USER_NS`, `DEVTMPFS`, `MACVLAN`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_MATCH_ADDRTYPE`, UFW/Fail2Ban netfilter & `IP_SET` (`HASH_IP`, `HASH_NET`, `HASH_IPPORT`, `HASH_NETPORT`, `BITMAP_IP`), `TMPFS` POSIX ACL/xattr.
 
 ### Gaming & Synchronization
-- **NTSync (`/dev/ntsync`, optional, root-only):** Backported via [`WildKernels/kernel_patches`](https://github.com/WildKernels/kernel_patches) for Android 14 / 6.1 with standard root-only permissions.
+- **NTSync (`/dev/ntsync`, optional):** Backported via [`WildKernels/kernel_patches`](https://github.com/WildKernels/kernel_patches) for Android 14 / 6.1 with standard root-only permissions in the kernel (`0600`; the optional `99-caihong-tune.sh` script opens it to `0666` for non-root Winlator/Mobox).
 
 ### Lean Mainline Linux 6.1 Extras (`config/extras.conf`)
 Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, and avoids any transitive stock `=m → =y` promotions (only the 3 explicitly requested USB-Serial/ACM drivers promote from `=m` to `=y`):
-- **Networking:** `TCP BBR` + `FQ` (compiled-in defaults), `FQ_CODEL`, `CAKE`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`, `INET_TCP_DIAG`/`UDP_DIAG`.
+- **Networking:** `TCP BBR` + `FQ` (compiled-in defaults), `FQ_CODEL`, `CAKE`, built-in `WireGuard`, `VXLAN`, `INET_TCP_DIAG`/`UDP_DIAG`.
 - **Container / Emulation Syscalls:** `FHANDLE`, `BINFMT_MISC`.
 - **Storage & I/O:** `USB_UAS` (UASP for external USB-C drives), `Kyber` I/O scheduler (runtime-selectable).
 - **Filesystems & NLS:** `NLS_UTF8`/`CODEPAGE_437`/`ISO8859_1`, `NTFS3` (LZX/XPRESS, 64-bit cluster, POSIX ACL), `Btrfs` (+POSIX ACL, `BLAKE2b`, `xxHash`), `exFAT`, `SquashFS` (LZ4/ZSTD/XZ/xattr), `CIFS` (SMB3 + xattr).
-- **Memory Management:** `MGLRU` (`CONFIG_LRU_GEN_ENABLED`), `THP` (`madvise`), and `DAMON` (`DAMON_PADDR` + `DAMON_RECLAIM`).
+- **Memory Management:** `MGLRU` (`CONFIG_LRU_GEN_ENABLED`) and `THP` (`madvise`).
 - **Input & Peripherals:** `UHID`, `INPUT_UINPUT`, USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `pl2303`, `cdc_acm`), Logitech Unifying/Bolt (`HID_LOGITECH_HIDPP`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo). USB-Ethernet adapters use stock GKI `system_dlkm` modules.
 
 ### Reproducible CI & Exact kABI Verification
@@ -71,7 +71,7 @@ GKI 6.1 devices load prebuilt vendor modules from `vendor_dlkm`. Any change to c
    ```sh
    su -c sh check_device.sh
    ```
-5. *(Optional)* Install the bundled KernelSU boot-time tuning script (`kyber` I/O for UFS 3.1, ZRAM `zstd`, `BBR` + `fq` incl. `wlan0`, `MGLRU`, `THP madvise`, inotify/mmap limits — leaves stock `vm.swappiness`, `vm.dirty_*`, and `iostats=1` untouched):
+5. *(Optional)* Install the bundled KernelSU boot-time tuning script (`kyber` I/O for UFS 3.1, ZRAM `zstd`, `BBR` + `fq`, `MGLRU`, `THP madvise`, inotify/mmap limits, `/dev/ntsync` `0666` for Winlator/Mobox — leaves stock `vm.swappiness`, `vm.dirty_*`, and `iostats=1` untouched):
    ```sh
    su -c 'cp 99-caihong-tune.sh /data/adb/service.d/99-caihong-tune.sh && chmod 755 /data/adb/service.d/99-caihong-tune.sh'
    ```

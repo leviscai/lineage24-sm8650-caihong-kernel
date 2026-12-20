@@ -41,9 +41,8 @@ if [ -w /sys/block/zram0/comp_algorithm ] && grep -q zstd /sys/block/zram0/comp_
   fi
 fi
 
-# Networking: BBR + FQ (including wlan0)
+# Networking: BBR + FQ (CONFIG_DEFAULT_FQ=y covers wlan0 automatically across reconnects)
 [ -w /proc/sys/net/core/default_qdisc ] && echo fq > /proc/sys/net/core/default_qdisc 2>/dev/null
-command -v tc >/dev/null 2>&1 && tc qdisc replace dev wlan0 root fq 2>/dev/null || true
 [ -w /proc/sys/net/ipv4/tcp_congestion_control ] && echo bbr > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
 [ -w /proc/sys/net/ipv4/tcp_fastopen ] && echo 3 > /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null
 [ -w /proc/sys/net/ipv4/tcp_ecn ] && echo 2 > /proc/sys/net/ipv4/tcp_ecn 2>/dev/null
@@ -59,3 +58,6 @@ command -v tc >/dev/null 2>&1 && tc qdisc replace dev wlan0 root fq 2>/dev/null 
 [ -w /sys/kernel/mm/lru_gen/min_ttl_ms ] && echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null
 [ -w /sys/kernel/mm/transparent_hugepage/enabled ] && echo madvise > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null
 [ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null
+
+# Allow non-root apps (Winlator/Mobox) to open /dev/ntsync
+[ -c /dev/ntsync ] && chmod 0666 /dev/ntsync 2>/dev/null

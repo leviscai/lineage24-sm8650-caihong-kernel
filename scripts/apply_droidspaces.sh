@@ -13,7 +13,7 @@ load_device_conf
 
 KERNEL_DIR="${1:?Usage: $0 <kernel_dir> [config_file]}"
 CONFIG_FILE="${2:-$REPO_ROOT/config/droidspaces.conf}"
-DEFCONFIG="$KERNEL_DIR/arch/arm64/configs/$DEFCONFIG_BASE"
+DEFCONFIG="${TARGET_CONFIG:-$KERNEL_DIR/arch/arm64/configs/$DEFCONFIG_BASE}"
 
 [ -f "$DEFCONFIG" ] || die "$DEFCONFIG not found."
 [ -f "$CONFIG_FILE" ] || die "Config file $CONFIG_FILE not found."
