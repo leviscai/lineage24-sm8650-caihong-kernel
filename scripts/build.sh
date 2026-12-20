@@ -222,7 +222,7 @@ if [ -f "$KERNEL_DIR/scripts/diffconfig" ]; then
   log "Saved diffconfig ($(wc -l < "$WORK_DIR/config.diff") lines) to $WORK_DIR/config.diff"
 fi
 
-# 9. Fail-fast pahole, config & kABI audit BEFORE compilation
+# 7. Fail-fast pahole, config & kABI audit BEFORE compilation
 log "Running fail-fast pahole, config & kABI audit..."
 
 if grep -qE "^CONFIG_DEBUG_INFO_BTF=y$" "$OUT_DIR/.config"; then
@@ -336,7 +336,7 @@ if errors:
 print(f"[build] OK: {len(required)} required + {len(ex_req)} extra options audited, {len(forbidden)} kABI guards clear.")
 PYEOF
 
-# 10. Compile kernel Image (vmlinux automatically runs MODPOST and writes vmlinux.symvers)
+# 8. Compile kernel Image (vmlinux automatically runs MODPOST and writes vmlinux.symvers)
 JOBS="${JOBS:-$(( $(nproc) + 1 ))}"
 log "Compiling Image using $JOBS threads..."
 make "${MAKE_ARGS[@]}" -j"$JOBS" Image

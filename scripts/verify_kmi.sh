@@ -132,6 +132,7 @@ crc_mismatches = []
 stg_checked = 0
 if os.path.isfile(stg_path) and exported:
     in_sym = False
+    brace_depth = 0
     cur_name = None
     cur_crc = None
     cur_defined = False
@@ -139,25 +140,29 @@ if os.path.isfile(stg_path) and exported:
     with open(stg_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
             s = line.strip()
-            if s.startswith("elf_symbol {"):
-                in_sym = True
-                cur_name = None
-                cur_crc = None
-                cur_defined = False
-            elif in_sym:
-                if s == "}":
+            if not in_sym:
+                if s.startswith("elf_symbol {"):
+                    in_sym = True
+                    brace_depth = s.count("{") - s.count("}")
+                    cur_name = None
+                    cur_crc = None
+                    cur_defined = False
+            else:
+                if brace_depth == 1:
+                    if s.startswith('name: "') and s.endswith('"'):
+                        cur_name = s[7:-1]
+                    elif s == "is_defined: true":
+                        cur_defined = True
+                    elif s.startswith("crc: 0x"):
+                        try:
+                            cur_crc = int(s.split("crc:", 1)[1].strip(), 16)
+                        except ValueError:
+                            cur_crc = None
+                brace_depth += s.count("{") - s.count("}")
+                if brace_depth <= 0:
                     if cur_defined and cur_name and cur_crc is not None:
                         stg_crcs[cur_name] = cur_crc
                     in_sym = False
-                elif s.startswith('name: "'):
-                    cur_name = s[7:-1]
-                elif s == "is_defined: true":
-                    cur_defined = True
-                elif s.startswith("crc: 0x"):
-                    try:
-                        cur_crc = int(s.split("crc:")[1].strip(), 16)
-                    except ValueError:
-                        cur_crc = None
 
     for sym, exp_crc in stg_crcs.items():
         if sym in exported:
@@ -166,14 +171,17 @@ if os.path.isfile(stg_path) and exported:
                 crc_mismatches.append((sym, exp_crc, exported[sym]))
 
     if stg_checked > 0:
+        stg_total = len(stg_crcs)
+        cov_pct = (stg_checked / stg_total * 100.0) if stg_total else 0.0
         if not crc_mismatches:
-            rows.append(("GKI STG exact CRC match", f"✅ `{stg_checked}/{stg_checked}` symbols identical (0 kABI drift)"))
+            rows.append(("GKI STG exact CRC match", f"✅ `{stg_checked}/{stg_checked}` symbols identical (0 kABI drift; {cov_pct:.1f}% of `{stg_total}` STG entries in vmlinux)"))
         else:
             sample = ", ".join(f"{s} (0x{e:08x}!=0x{g:08x})" for s, e, g in crc_mismatches[:10])
             failures.append(f"kABI CRC BREAK! {len(crc_mismatches)}/{stg_checked} GKI symbols changed CRC: {sample}")
             rows.append(("GKI STG exact CRC match", f"❌ `{len(crc_mismatches)}/{stg_checked}` CRC mismatches (kABI BROKEN!)"))
     else:
-        rows.append(("GKI STG exact CRC match", "ℹ️ skipped (no overlapping STG symbols)"))
+        failures.append(f"abi_gki_aarch64.stg present ({len(stg_crcs)} entries) but 0 symbols overlapped with {os.path.basename(symvers_path)}")
+        rows.append(("GKI STG exact CRC match", "❌ 0 overlapping STG symbols (parser or symvers broken)"))
 elif not os.path.isfile(stg_path):
     rows.append(("GKI STG exact CRC match", "ℹ️ skipped (abi_gki_aarch64.stg not found)"))
 else:

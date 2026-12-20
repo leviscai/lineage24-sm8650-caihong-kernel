@@ -37,7 +37,7 @@ if [ "${#protected_exports[@]}" -gt 0 ]; then
 fi
 popd >/dev/null
 
-log "Enabling KernelSU & Kprobes options in $DEFCONFIG_BASE..."
+log "Enabling KernelSU & Kprobes options in $(basename "$DEFCONFIG")..."
 set_defconfig_opt "$DEFCONFIG" "CONFIG_KSU" "y"
 set_defconfig_opt "$DEFCONFIG" "CONFIG_KPROBES" "y"
 set_defconfig_opt "$DEFCONFIG" "CONFIG_KPROBE_EVENTS" "y"

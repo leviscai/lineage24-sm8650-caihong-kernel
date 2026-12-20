@@ -53,7 +53,8 @@ on:
         default: true
 
 concurrency:
-  group: build-${{ inputs.lineage_branch }}
+  # Serialized per repo because all branches share the rolling `build-cache` release
+  group: build-${{ github.repository }}
   cancel-in-progress: false
 
 permissions:
@@ -398,7 +399,7 @@ jobs:
             dist/build-info.json
             dist/config.diff
             dist/check_device.sh
-            dist/99-caihong-tune.sh
+            dist/99-*-tune.sh
           if-no-files-found: error
           retention-days: 30
 
@@ -436,11 +437,11 @@ jobs:
             - **Image SHA256:** `${{ needs.build.outputs.image_sha256 }}`
 
             > Flash via **Kernel Flasher / Horizon Kernel Flasher** or recovery over LineageOS 24+. Always back up your current `boot` partition first.
-            > Included helpers & audit files: `config.diff` (`diffconfig` vs stock), `build-info.json`, `SHA256SUMS`, `check_device.sh`, and `99-caihong-tune.sh`.
+            > Included helpers & audit files: `config.diff` (`diffconfig` vs stock), `build-info.json`, `SHA256SUMS`, `check_device.sh`, and `99-${{ needs.build.outputs.device_codename }}-tune.sh`.
           files: |
             dist/*.zip
             dist/SHA256SUMS
             dist/build-info.json
             dist/config.diff
             dist/check_device.sh
-            dist/99-caihong-tune.sh
+            dist/99-*-tune.sh

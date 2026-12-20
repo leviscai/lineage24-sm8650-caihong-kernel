@@ -59,8 +59,16 @@ popd >/dev/null
 
 # Bundle post-flash helpers & config.diff into dist/
 cp "$REPO_ROOT/scripts/check_device.sh" "$DIST_DIR/check_device.sh"
-cp "$REPO_ROOT/scripts/99-caihong-tune.sh" "$DIST_DIR/99-caihong-tune.sh"
-chmod +x "$DIST_DIR/check_device.sh" "$DIST_DIR/99-caihong-tune.sh"
+chmod +x "$DIST_DIR/check_device.sh"
+
+HELPER_FILES=("check_device.sh")
+TUNE_SRC="$REPO_ROOT/${TUNE_SCRIPT:-scripts/99-${DEVICE_CODENAME}-tune.sh}"
+if [ -f "$TUNE_SRC" ]; then
+  TUNE_NAME="$(basename "$TUNE_SRC")"
+  cp "$TUNE_SRC" "$DIST_DIR/$TUNE_NAME"
+  chmod +x "$DIST_DIR/$TUNE_NAME"
+  HELPER_FILES+=("$TUNE_NAME")
+fi
 
 DIFF_FILES=()
 DIFF_SHA256=""
@@ -139,7 +147,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
 PYEOF
 
 pushd "$DIST_DIR" >/dev/null
-sha256sum "$ZIP_NAME" "build-info.json" "check_device.sh" "99-caihong-tune.sh" ${DIFF_FILES[@]+"${DIFF_FILES[@]}"} > "SHA256SUMS"
+sha256sum "$ZIP_NAME" "build-info.json" "${HELPER_FILES[@]}" ${DIFF_FILES[@]+"${DIFF_FILES[@]}"} > "SHA256SUMS"
 popd >/dev/null
 
 log "Done!"

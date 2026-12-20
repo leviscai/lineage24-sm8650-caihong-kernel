@@ -121,7 +121,7 @@ Any variable from `device.conf` or `scripts/build.sh` can be overridden via envi
 .
 ├── device.conf                 # Single source of truth: device, SoC, repos, defconfig & kABI guards
 ├── .github/workflows/
-│   ├── build.yml               # Main build, exact STG CRC gate & split-privilege release workflow
+│   ├── build.yml               # Main build, exact STG CRC gate, rolling cache & release workflow
 │   ├── check-upstream.yml      # Weekly/manual upstream commit checker (reads device.conf)
 │   └── cleanup-cache.yml       # One-click GitHub Actions cache cleaner
 ├── anykernel3/

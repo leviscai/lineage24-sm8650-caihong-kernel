@@ -108,10 +108,12 @@ apply_config_file() {
 }
 
 # Download and idempotently apply a unified patch to a kernel tree.
+# Optional 4th argument verifies the downloaded patch SHA256 before applying.
 apply_remote_patch() {
   local kernel_dir="$1"
   local url="$2"
   local name="$3"
+  local expected_sha="${4:-}"
   local tmp_patch
 
   tmp_patch="$(mktemp "${TMPDIR:-/tmp}/patch-XXXXXX.patch")"
@@ -119,6 +121,16 @@ apply_remote_patch() {
   if ! curl -fLSs --retry 3 --retry-delay 5 -o "$tmp_patch" "$url"; then
     rm -f "$tmp_patch"
     die "Failed to download $name from $url"
+  fi
+
+  if [ -n "$expected_sha" ]; then
+    local actual_sha
+    actual_sha="$(sha256sum "$tmp_patch" | awk '{print $1}')"
+    if [ "$actual_sha" != "$expected_sha" ]; then
+      rm -f "$tmp_patch"
+      die "SHA256 mismatch for $name (expected $expected_sha, got $actual_sha)"
+    fi
+    log "Verified SHA256 for $name."
   fi
 
   local rc=0

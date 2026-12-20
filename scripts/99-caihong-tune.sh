@@ -33,15 +33,20 @@ done
 # Configure ZRAM: 8 GB with lz4 (fast low-latency decompression for 12-16 GB RAM)
 TARGET_ZRAM_ALG="lz4"
 TARGET_ZRAM_BYTES=8589934592
-if [ -w /sys/block/zram0/comp_algorithm ] && grep -q "$TARGET_ZRAM_ALG" /sys/block/zram0/comp_algorithm 2>/dev/null; then
-  CUR_SIZE="$(cat /sys/block/zram0/disksize 2>/dev/null)"
-  if ! grep -q "\[${TARGET_ZRAM_ALG}\]" /sys/block/zram0/comp_algorithm 2>/dev/null || [ "$CUR_SIZE" != "$TARGET_ZRAM_BYTES" ]; then
-    if swapoff /dev/block/zram0 2>/dev/null; then
-      echo 1 > /sys/block/zram0/reset 2>/dev/null
-      echo "$TARGET_ZRAM_ALG" > /sys/block/zram0/comp_algorithm 2>/dev/null || true
-      echo "$TARGET_ZRAM_BYTES" > /sys/block/zram0/disksize 2>/dev/null
-      if mkswap /dev/block/zram0 >/dev/null 2>&1; then
-        swapon /dev/block/zram0 >/dev/null 2>&1 || true
+if command -v swapoff >/dev/null 2>&1 && command -v mkswap >/dev/null 2>&1 && command -v swapon >/dev/null 2>&1; then
+  if [ -w /sys/block/zram0/comp_algorithm ] && grep -q "$TARGET_ZRAM_ALG" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+    CUR_SIZE="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
+    if ! grep -q "\[${TARGET_ZRAM_ALG}\]" /sys/block/zram0/comp_algorithm 2>/dev/null || [ "$CUR_SIZE" != "$TARGET_ZRAM_BYTES" ]; then
+      swapoff /dev/block/zram0 2>/dev/null || true
+      if ! grep -q '/zram0' /proc/swaps 2>/dev/null; then
+        echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+        echo "$TARGET_ZRAM_ALG" > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+        if ! echo "$TARGET_ZRAM_BYTES" > /sys/block/zram0/disksize 2>/dev/null; then
+          [ "${CUR_SIZE:-0}" -gt 0 ] 2>/dev/null && echo "$CUR_SIZE" > /sys/block/zram0/disksize 2>/dev/null || true
+        fi
+        if mkswap /dev/block/zram0 >/dev/null 2>&1; then
+          swapon /dev/block/zram0 >/dev/null 2>&1 || true
+        fi
       fi
     fi
   fi
@@ -67,8 +72,8 @@ fi
 [ -w /proc/sys/net/ipv4/tcp_slow_start_after_idle ] && echo 0 > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null
 [ -w /proc/sys/net/core/rmem_max ] && echo 8388608 > /proc/sys/net/core/rmem_max 2>/dev/null
 [ -w /proc/sys/net/core/wmem_max ] && echo 8388608 > /proc/sys/net/core/wmem_max 2>/dev/null
-[ -w /proc/sys/net/ipv4/tcp_rmem ] && echo "524288 1048576 8388608" > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null
-[ -w /proc/sys/net/ipv4/tcp_wmem ] && echo "524288 1048576 8388608" > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_rmem ] && echo "4096 1048576 8388608" > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_wmem ] && echo "4096 1048576 8388608" > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null
 
 # Container & desktop workload limits
 [ -w /proc/sys/fs/inotify/max_user_watches ] && echo 524288 > /proc/sys/fs/inotify/max_user_watches 2>/dev/null

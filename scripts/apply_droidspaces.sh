@@ -20,11 +20,12 @@ DEFCONFIG="${TARGET_CONFIG:-$KERNEL_DIR/arch/arm64/configs/$DEFCONFIG_BASE}"
 
 # 1. Apply mandatory GKI kABI padding patch for SYSVIPC/IPC_NS/POSIX_MQUEUE
 PATCH_URL="${KABI_PATCH_BASE_URL}/${KABI_PATCH}"
-if ! apply_remote_patch "$KERNEL_DIR" "$PATCH_URL" "$KABI_PATCH"; then
+if ! apply_remote_patch "$KERNEL_DIR" "$PATCH_URL" "$KABI_PATCH" "${KABI_PATCH_SHA256:-}"; then
   die "Try selecting an alternative kABI padding slot (_1_2_3 or _3_4_5)."
 fi
 
-# 2. Apply Droidspaces options to defconfig
-log "Applying options from $CONFIG_FILE to $DEFCONFIG_BASE..."
+# 2. Apply Droidspaces options to target config
+DEFCONFIG_LABEL="$(basename "$DEFCONFIG")"
+log "Applying options from $CONFIG_FILE to $DEFCONFIG_LABEL..."
 applied="$(apply_config_file "$DEFCONFIG" "$CONFIG_FILE")"
-log "Updated/enabled $applied options in $DEFCONFIG_BASE."
+log "Updated/enabled $applied options in $DEFCONFIG_LABEL."
