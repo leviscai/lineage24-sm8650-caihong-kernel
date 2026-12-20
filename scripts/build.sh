@@ -327,10 +327,10 @@ if errors:
 print(f"[build] OK: {len(required)} required + {len(ex_req)} extra options audited, {len(forbidden)} kABI guards clear.")
 PYEOF
 
-# 10. Compile kernel Image & vmlinux.symvers
+# 10. Compile kernel Image (vmlinux automatically runs MODPOST and writes vmlinux.symvers)
 JOBS="$(nproc)"
 log "Compiling Image using $JOBS threads..."
-make "${MAKE_ARGS[@]}" -j"$JOBS" Image vmlinux.symvers
+make "${MAKE_ARGS[@]}" -j"$JOBS" Image
 
 CCACHE_SUMMARY="disabled"
 if is_true "$USE_CCACHE" && command -v ccache >/dev/null 2>&1; then
