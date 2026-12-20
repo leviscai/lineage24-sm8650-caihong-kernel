@@ -1,43 +1,61 @@
 #!/system/bin/sh
-while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
+# Optional KernelSU service.d boot-time tuning script for GKI 6.1 UFS devices
+# Install: cp 99-caihong-tune.sh /data/adb/service.d/ && chmod 755 /data/adb/service.d/99-caihong-tune.sh
 
+# Wait for Android boot completion (bounded to 120s)
+WAIT_SECS=0
+while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
+  [ "$WAIT_SECS" -ge 120 ] && break
+  sleep 2
+  WAIT_SECS=$((WAIT_SECS + 2))
+done
+
+# UFS I/O scheduler (kyber) for non-removable SCSI disks
 for d in /sys/block/sd*; do
   [ -w "$d/queue/scheduler" ] || continue
   [ "$(cat "$d/removable" 2>/dev/null)" = "1" ] && continue
-  grep -q kyber "$d/queue/scheduler" && echo kyber > "$d/queue/scheduler"
-  [ -w "$d/queue/iosched/read_lat_nsec" ] && echo 1000000 > "$d/queue/iosched/read_lat_nsec"
-  [ -w "$d/queue/iosched/write_lat_nsec" ] && echo 5000000 > "$d/queue/iosched/write_lat_nsec"
-  [ -w "$d/queue/read_ahead_kb" ] && echo 128 > "$d/queue/read_ahead_kb"
-  [ -w "$d/queue/add_random" ] && echo 0 > "$d/queue/add_random"
+  if grep -q kyber "$d/queue/scheduler" 2>/dev/null; then
+    echo kyber > "$d/queue/scheduler" 2>/dev/null
+  fi
+  [ -w "$d/queue/iosched/read_lat_nsec" ] && echo 1000000 > "$d/queue/iosched/read_lat_nsec" 2>/dev/null
+  [ -w "$d/queue/iosched/write_lat_nsec" ] && echo 5000000 > "$d/queue/iosched/write_lat_nsec" 2>/dev/null
+  [ -w "$d/queue/read_ahead_kb" ] && echo 128 > "$d/queue/read_ahead_kb" 2>/dev/null
+  [ -w "$d/queue/add_random" ] && echo 0 > "$d/queue/add_random" 2>/dev/null
 done
 
-if [ -w /sys/block/zram0/comp_algorithm ] && grep -q zstd /sys/block/zram0/comp_algorithm; then
-  if ! grep -q '\[zstd\]' /sys/block/zram0/comp_algorithm; then
+# Switch ZRAM to zstd safely (never leave device without swap on failure)
+if [ -w /sys/block/zram0/comp_algorithm ] && grep -q zstd /sys/block/zram0/comp_algorithm 2>/dev/null; then
+  if ! grep -q '\[zstd\]' /sys/block/zram0/comp_algorithm 2>/dev/null; then
     ZSIZE="$(cat /sys/block/zram0/disksize 2>/dev/null)"
-    [ -z "$ZSIZE" ] || [ "$ZSIZE" = "0" ] && ZSIZE=6442450944
+    if [ -z "$ZSIZE" ] || [ "$ZSIZE" = "0" ]; then
+      ZSIZE=6442450944
+    fi
     if swapoff /dev/block/zram0 2>/dev/null; then
-      echo 1 > /sys/block/zram0/reset
-      echo zstd > /sys/block/zram0/comp_algorithm
-      echo "$ZSIZE" > /sys/block/zram0/disksize
-      mkswap /dev/block/zram0 >/dev/null 2>&1
-      swapon /dev/block/zram0 >/dev/null 2>&1
+      echo 1 > /sys/block/zram0/reset 2>/dev/null
+      echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+      echo "$ZSIZE" > /sys/block/zram0/disksize 2>/dev/null
+      if mkswap /dev/block/zram0 >/dev/null 2>&1; then
+        swapon /dev/block/zram0 >/dev/null 2>&1 || true
+      fi
     fi
   fi
 fi
 
-[ -w /proc/sys/net/core/default_qdisc ] && echo fq > /proc/sys/net/core/default_qdisc
-command -v tc >/dev/null 2>&1 && tc qdisc replace dev wlan0 root fq 2>/dev/null
-[ -w /proc/sys/net/ipv4/tcp_congestion_control ] && echo bbr > /proc/sys/net/ipv4/tcp_congestion_control
-[ -w /proc/sys/net/ipv4/tcp_fastopen ] && echo 3 > /proc/sys/net/ipv4/tcp_fastopen
-[ -w /proc/sys/net/ipv4/tcp_ecn ] && echo 2 > /proc/sys/net/ipv4/tcp_ecn
-[ -w /proc/sys/net/ipv4/tcp_mtu_probing ] && echo 1 > /proc/sys/net/ipv4/tcp_mtu_probing
+# Networking: BBR + FQ (including wlan0)
+[ -w /proc/sys/net/core/default_qdisc ] && echo fq > /proc/sys/net/core/default_qdisc 2>/dev/null
+command -v tc >/dev/null 2>&1 && tc qdisc replace dev wlan0 root fq 2>/dev/null || true
+[ -w /proc/sys/net/ipv4/tcp_congestion_control ] && echo bbr > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_fastopen ] && echo 3 > /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_ecn ] && echo 2 > /proc/sys/net/ipv4/tcp_ecn 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_mtu_probing ] && echo 1 > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null
 
-[ -w /proc/sys/fs/inotify/max_user_watches ] && echo 524288 > /proc/sys/fs/inotify/max_user_watches
-[ -w /proc/sys/fs/inotify/max_user_instances ] && echo 1024 > /proc/sys/fs/inotify/max_user_instances
-[ -w /proc/sys/vm/max_map_count ] && echo 1048576 > /proc/sys/vm/max_map_count
+# Container & desktop workload limits
+[ -w /proc/sys/fs/inotify/max_user_watches ] && echo 524288 > /proc/sys/fs/inotify/max_user_watches 2>/dev/null
+[ -w /proc/sys/fs/inotify/max_user_instances ] && echo 1024 > /proc/sys/fs/inotify/max_user_instances 2>/dev/null
+[ -w /proc/sys/vm/max_map_count ] && echo 1048576 > /proc/sys/vm/max_map_count 2>/dev/null
 
-[ -w /sys/kernel/mm/lru_gen/enabled ] && echo y > /sys/kernel/mm/lru_gen/enabled
-[ -w /sys/kernel/mm/lru_gen/min_ttl_ms ] && echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms
-
-[ -w /sys/kernel/mm/transparent_hugepage/enabled ] && echo madvise > /sys/kernel/mm/transparent_hugepage/enabled
-[ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag
+# MGLRU & THP (madvise)
+[ -w /sys/kernel/mm/lru_gen/enabled ] && echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null
+[ -w /sys/kernel/mm/lru_gen/min_ttl_ms ] && echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null
+[ -w /sys/kernel/mm/transparent_hugepage/enabled ] && echo madvise > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null
+[ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null

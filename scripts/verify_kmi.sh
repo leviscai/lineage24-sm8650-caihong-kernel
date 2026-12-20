@@ -7,29 +7,40 @@
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-WORK_DIR="${WORK_DIR:-$REPO_ROOT/work}"
-KERNEL_DIR="$WORK_DIR/sm8650"
-OUT_DIR="$KERNEL_DIR/out"
+LOG_TAG="kmi"
+# shellcheck source=scripts/lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+load_device_conf
 
-if [ -f "$WORK_DIR/build_meta.env" ]; then
-  # shellcheck disable=SC1091
-  source "$WORK_DIR/build_meta.env"
+WORK_DIR="$(abs_dir "${WORK_DIR:-$REPO_ROOT/work}")"
+TOOLCHAIN_DIR="${TOOLCHAIN_DIR:-$WORK_DIR/toolchain}"
+[ -d "$TOOLCHAIN_DIR/bin" ] && export PATH="$TOOLCHAIN_DIR/bin:$PATH"
+
+KERNEL_DIR="$WORK_DIR/$SOC_NAME"
+OUT_DIR="$KERNEL_DIR/out"
+META_FILE="$WORK_DIR/build_meta.env"
+
+if [ -f "$META_FILE" ]; then
+  # shellcheck disable=SC1090
+  source "$META_FILE"
 fi
 
 IMAGE_PATH="${IMAGE_PATH:-$OUT_DIR/arch/arm64/boot/Image}"
 KERNEL_RELEASE="${KERNEL_RELEASE:-$(cat "$OUT_DIR/include/config/kernel.release" 2>/dev/null || echo 'unknown')}"
 ENABLE_NTSYNC="${ENABLE_NTSYNC:-1}"
 
-if [ ! -f "$IMAGE_PATH" ]; then
-  echo "[kmi] ERROR: Kernel Image not found at $IMAGE_PATH" >&2
-  exit 1
-fi
+[ -f "$IMAGE_PATH" ] || die "Kernel Image not found at $IMAGE_PATH"
 
-echo "[kmi] Running post-build KMI, exact GKI CRC, vermagic & BTF verification..."
+NTSYNC_FLAG="0"
+is_true "$ENABLE_NTSYNC" && NTSYNC_FLAG="1"
 
-python3 - "$IMAGE_PATH" "$OUT_DIR" "$KERNEL_DIR" "$KERNEL_RELEASE" "$ENABLE_NTSYNC" "$WORK_DIR" <<'PYEOF'
+log "Running post-build KMI, exact GKI CRC, vermagic & BTF verification..."
+
+KMI_KV_FILE="$(mktemp "${TMPDIR:-/tmp}/kmi-kv-XXXXXX")"
+trap 'rm -f "$KMI_KV_FILE"' EXIT
+
+RC=0
+python3 - "$IMAGE_PATH" "$OUT_DIR" "$KERNEL_DIR" "$KERNEL_RELEASE" "$NTSYNC_FLAG" "$WORK_DIR" "$KMI_KV_FILE" <<'PYEOF' || RC=$?
 import glob
 import os
 import re
@@ -37,7 +48,7 @@ import shutil
 import subprocess
 import sys
 
-image_path, out_dir, kernel_dir, kernel_release, enable_ntsync, work_dir = sys.argv[1:7]
+image_path, out_dir, kernel_dir, kernel_release, ntsync_flag, work_dir, kv_path = sys.argv[1:8]
 
 status = "PASS"
 warnings = []
@@ -54,12 +65,11 @@ banner = m.group(0).decode("utf-8", errors="replace") if m else ""
 if not banner:
     failures.append("Linux version banner not found inside compiled Image")
     rows.append(("Image banner", "❌ NOT FOUND"))
+elif kernel_release in banner:
+    rows.append(("Image banner", f"✅ matches `{kernel_release}`"))
 else:
-    if kernel_release in banner:
-        rows.append(("Image banner", f"✅ matches `{kernel_release}`"))
-    else:
-        failures.append(f"Image banner does not contain expected release '{kernel_release}': {banner}")
-        rows.append(("Image banner", f"❌ mismatch (`{banner[:80]}`)"))
+    failures.append(f"Image banner does not contain expected release '{kernel_release}': {banner}")
+    rows.append(("Image banner", f"❌ mismatch (`{banner[:80]}`)"))
 
 vermagic_clean = "-dirty" not in kernel_release and "-dirty" not in banner
 if vermagic_clean:
@@ -68,11 +78,11 @@ else:
     failures.append(f"Dirty suffix detected in kernel release/banner: {kernel_release}")
     rows.append(("Clean vermagic", "❌ `-dirty` detected"))
 
-# 2. Check vmlinux.symvers / Module.symvers & CRC sanity
+# 2. Check vmlinux.symvers (preferred over Module.symvers for boot-only builds) & CRC sanity
 symvers_path = None
 for candidate in (
-    os.path.join(out_dir, "Module.symvers"),
     os.path.join(out_dir, "vmlinux.symvers"),
+    os.path.join(out_dir, "Module.symvers"),
 ):
     if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
         symvers_path = candidate
@@ -100,10 +110,10 @@ if symvers_path:
     else:
         rows.append(("MODVERSIONS CRCs", "✅ all non-zero"))
 else:
-    failures.append("Neither Module.symvers nor vmlinux.symvers found; cannot verify GKI kABI CRCs")
+    failures.append("Neither vmlinux.symvers nor Module.symvers found; cannot verify GKI kABI CRCs")
     rows.append(("Exported symbols", "❌ symvers file missing"))
 
-# 3. Exact GKI kABI CRC comparison against android/abi_gki_aarch64.stg (fail-fast on ANY CRC drift!)
+# 3. Exact GKI kABI CRC comparison against android/abi_gki_aarch64.stg
 stg_path = os.path.join(kernel_dir, "android", "abi_gki_aarch64.stg")
 crc_mismatches = []
 stg_checked = 0
@@ -156,7 +166,7 @@ elif not os.path.isfile(stg_path):
 else:
     rows.append(("GKI STG exact CRC match", "❌ skipped (no exported symvers)"))
 
-# 4. Check GKI KMI symbol list coverage if present in kernel tree
+# 4. GKI KMI symbol list coverage
 kmi_lists = sorted(
     p for p in glob.glob(os.path.join(kernel_dir, "android", "abi_gki_aarch64*"))
     if os.path.isfile(p) and not p.endswith((".xml", ".stg", ".md"))
@@ -186,16 +196,14 @@ sysmap_path = os.path.join(out_dir, "System.map")
 if os.path.isfile(sysmap_path):
     with open(sysmap_path, "r", encoding="utf-8", errors="replace") as f:
         sysmap_text = f.read()
-    has_ksu = bool(re.search(r"\b(kernelsu_init|ksu_.*init|ksu_handle_)\w*\b", sysmap_text))
-    if has_ksu:
+    if re.search(r"\b(kernelsu_init|ksu_.*init|ksu_handle_)\w*\b", sysmap_text):
         rows.append(("KernelSU symbols", "✅ present in `System.map`"))
     else:
         failures.append("No KernelSU symbols found in System.map")
         rows.append(("KernelSU symbols", "❌ NOT FOUND"))
 
-    if enable_ntsync in ("1", "true", "True"):
-        has_ntsync = bool(re.search(r"\bntsync_\w+\b", sysmap_text))
-        if has_ntsync:
+    if ntsync_flag == "1":
+        if re.search(r"\bntsync_\w+\b", sysmap_text):
             rows.append(("NTSync symbols", "✅ present in `System.map`"))
         else:
             failures.append("NTSync enabled but no ntsync_* symbols found in System.map")
@@ -250,16 +258,18 @@ with open(report_path, "w", encoding="utf-8") as f:
     if banner:
         f.write(f"\n> **Compiled Banner:** `{banner}`\n")
 
-meta_path = os.path.join(work_dir, "build_meta.env")
-safe_banner = banner.replace('"', '\\"').replace("$", "\\$").replace("`", "")
-with open(meta_path, "a", encoding="utf-8") as f:
-    f.write(f'KMI_CHECK_STATUS="{status}"\n')
-    f.write(f'KMI_EXPORTED_SYMBOLS="{len(exported)}"\n')
-    f.write(f'KMI_STG_CHECKED="{stg_checked}"\n')
-    f.write(f'KMI_CRC_MISMATCHES="{len(crc_mismatches)}"\n')
-    f.write(f'KMI_VERMAGIC_CLEAN="{str(vermagic_clean).lower()}"\n')
-    f.write(f'KMI_BTF_PRESENT="{str(btf_present).lower()}"\n')
-    f.write(f'KERNEL_BANNER="{safe_banner}"\n')
+# Emit tab-separated key/value pairs for safe shell meta_set ingestion
+with open(kv_path, "w", encoding="utf-8") as f:
+    for k, v in [
+        ("KMI_CHECK_STATUS", status),
+        ("KMI_EXPORTED_SYMBOLS", str(len(exported))),
+        ("KMI_STG_CHECKED", str(stg_checked)),
+        ("KMI_CRC_MISMATCHES", str(len(crc_mismatches))),
+        ("KMI_VERMAGIC_CLEAN", str(vermagic_clean).lower()),
+        ("KMI_BTF_PRESENT", str(btf_present).lower()),
+        ("KERNEL_BANNER", banner.replace("\t", " ").replace("\n", " ")),
+    ]:
+        f.write(f"{k}\t{v}\n")
 
 print(f"[kmi] Status: {status} | Exported: {len(exported)} | STG CRC checked: {stg_checked} | Mismatches: {len(crc_mismatches)} | BTF: {btf_present}")
 for k, v in rows:
@@ -272,3 +282,11 @@ for err in failures:
 if failures:
     sys.exit(1)
 PYEOF
+
+if [ -s "$KMI_KV_FILE" ]; then
+  while IFS=$'\t' read -r k v; do
+    [ -n "$k" ] && meta_set "$META_FILE" "$k" "$v"
+  done < "$KMI_KV_FILE"
+fi
+
+exit "$RC"

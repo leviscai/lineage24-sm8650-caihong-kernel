@@ -26,6 +26,7 @@ jobs:
           REPO: ${{ github.repository }}
           SCOPE: ${{ inputs.scope }}
         run: |
+          set -euo pipefail
           echo "Listing caches for $REPO (scope: $SCOPE)..."
           IDS="$(gh cache list --repo "$REPO" --limit 100 --json id,key -q '.[] | "\(.id) \(.key)"')"
           if [ -z "$IDS" ]; then

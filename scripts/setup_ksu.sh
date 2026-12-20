@@ -5,39 +5,42 @@
 # ==============================================================================
 set -euo pipefail
 
+LOG_TAG="ksu"
+# shellcheck source=scripts/lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+load_device_conf
+
 KERNEL_DIR="${1:?Usage: $0 <kernel_dir>}"
-KSU_REF="${KSU_REF:-main}"   # official tiann/KernelSU branch or tag (default: main)
+DEFCONFIG="$KERNEL_DIR/arch/arm64/configs/$DEFCONFIG_BASE"
 
-DEFCONFIG="$KERNEL_DIR/arch/arm64/configs/gki_defconfig"
+[ -f "$DEFCONFIG" ] || die "$DEFCONFIG not found."
 
-set_defconfig_opt() {
-  local opt="$1"
-  local val="$2"
-  local file="$3"
-  if grep -qE "^(# )?${opt}(=.*| is not set)$" "$file"; then
-    sed -i -E "s|^(# )?${opt}(=.*\| is not set)$|${opt}=${val}|" "$file"
-  else
-    echo "${opt}=${val}" >> "$file"
-  fi
-}
+TMP_SETUP="$(mktemp "${TMPDIR:-/tmp}/ksu-setup-XXXXXX.sh")"
+trap 'rm -f "$TMP_SETUP"' EXIT
+
+SETUP_URL="${KSU_RAW_BASE}/${KSU_REF}/kernel/setup.sh"
+log "Downloading official KernelSU setup.sh (ref: $KSU_REF)..."
+curl -fLSs --retry 3 --retry-delay 5 -o "$TMP_SETUP" "$SETUP_URL"
+[ -s "$TMP_SETUP" ] || die "Downloaded KernelSU setup.sh is empty."
 
 pushd "$KERNEL_DIR" >/dev/null
-
-echo "[ksu] Integrating official tiann/KernelSU (ref: $KSU_REF)..."
-curl -fLSs "https://raw.githubusercontent.com/tiann/KernelSU/${KSU_REF}/kernel/setup.sh" | bash -s "$KSU_REF"
+log "Integrating KernelSU (ref: $KSU_REF)..."
+bash "$TMP_SETUP" "$KSU_REF"
 
 # Remove GKI protected exports so Wi-Fi/BT/vendor modules load cleanly on GKI 6.1
-if ls android/abi_gki_protected_exports_* >/dev/null 2>&1; then
-  echo "[ksu] Removing android/abi_gki_protected_exports_*..."
-  rm -f android/abi_gki_protected_exports_*
+shopt -s nullglob
+protected_exports=(android/abi_gki_protected_exports_*)
+shopt -u nullglob
+if [ "${#protected_exports[@]}" -gt 0 ]; then
+  log "Removing ${protected_exports[*]}..."
+  rm -f "${protected_exports[@]}"
 fi
-
 popd >/dev/null
 
-echo "[ksu] Enabling KernelSU & Kprobes options in $DEFCONFIG..."
-set_defconfig_opt "CONFIG_KSU" "y" "$DEFCONFIG"
-set_defconfig_opt "CONFIG_KPROBES" "y" "$DEFCONFIG"
-set_defconfig_opt "CONFIG_KPROBE_EVENTS" "y" "$DEFCONFIG"
-set_defconfig_opt "CONFIG_OVERLAY_FS" "y" "$DEFCONFIG"
+log "Enabling KernelSU & Kprobes options in $DEFCONFIG_BASE..."
+set_defconfig_opt "$DEFCONFIG" "CONFIG_KSU" "y"
+set_defconfig_opt "$DEFCONFIG" "CONFIG_KPROBES" "y"
+set_defconfig_opt "$DEFCONFIG" "CONFIG_KPROBE_EVENTS" "y"
+set_defconfig_opt "$DEFCONFIG" "CONFIG_OVERLAY_FS" "y"
 
-echo "[ksu] Official KernelSU integration complete."
+log "Official KernelSU integration complete."

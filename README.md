@@ -6,7 +6,7 @@
 [![Root](https://img.shields.io/badge/Root-Official%20KernelSU-orange?style=flat-square)](#features)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-brightgreen?style=flat-square)](LICENSE)
 
-Minimal, reproducible, 100% kABI-safe GitHub Actions kernel builder for **OnePlus Pad 2 (`caihong` / `OPD2403` / `OPD2404`)** running **LineageOS 24+** (`android14-6.1` GKI / Qualcomm SM8650).
+Minimal, reproducible, 100% kABI-safe GitHub Actions and local kernel builder for **OnePlus Pad 2 (`caihong` / `OPD2403` / `OPD2404`)** running **LineageOS 24+** (`android14-6.1` GKI / Qualcomm SM8650) — designed around a single `device.conf` so it can be forked and adapted to any GKI 6.1 device in minutes.
 
 Delivers **official KernelSU**, **full kABI-safe Droidspaces container support**, **root-only NTSync**, and a lean, audited set of mainline Linux 6.1 features without breaking prebuilt `vendor_dlkm` modules.
 
@@ -25,9 +25,9 @@ Delivers **official KernelSU**, **full kABI-safe Droidspaces container support**
 
 ### Root & Containerization
 - **Official KernelSU (`tiann/KernelSU`):** Built-in GKI 6.1 integration (`main` by default, or any custom tag/branch via workflow input).
-- **Droidspaces (Full GKI 6.1 kABI-safe set):**
+- **Droidspaces (`config/droidspaces.conf`):**
   - Automatic GKI 6.1 `SYSVIPC` kABI padding patch (`001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch`, with `_1_2_3` and `_3_4_5` fallback selectors).
-  - Full namespace & container stack: `SYSVIPC`, `POSIX_MQUEUE`, `IPC_NS`, `PID_NS`, `USER_NS`, `DEVTMPFS`, `MACVLAN`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_MATCH_ADDRTYPE`, UFW/Fail2Ban netfilter & `IP_SET` (`HASH_IP`, `HASH_NET`, `HASH_IPPORT`, `HASH_NETPORT`, `BITMAP_IP`), `TMPFS` POSIX ACL/xattr, `FHANDLE`, `BINFMT_MISC`, `VXLAN`, and `IPVLAN`.
+  - Full namespace & container stack: `SYSVIPC`, `POSIX_MQUEUE`, `IPC_NS`, `PID_NS`, `USER_NS`, `DEVTMPFS`, `MACVLAN`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_MATCH_ADDRTYPE`, UFW/Fail2Ban netfilter & `IP_SET` (`HASH_IP`, `HASH_NET`, `HASH_IPPORT`, `HASH_NETPORT`, `BITMAP_IP`), `TMPFS` POSIX ACL/xattr.
 
 ### Gaming & Synchronization
 - **NTSync (`/dev/ntsync`, optional, root-only):** Backported via [`WildKernels/kernel_patches`](https://github.com/WildKernels/kernel_patches) for Android 14 / 6.1 with standard root-only permissions.
@@ -35,6 +35,7 @@ Delivers **official KernelSU**, **full kABI-safe Droidspaces container support**
 ### Lean Mainline Linux 6.1 Extras (`config/extras.conf`)
 Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, and introduces zero stock `=m → =y` promotions:
 - **Networking:** `TCP BBR` + `FQ` (compiled-in defaults), `FQ_CODEL`, `CAKE`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`, `IPVLAN`, `INET_TCP_DIAG`/`UDP_DIAG`.
+- **Container / Emulation Syscalls:** `FHANDLE`, `BINFMT_MISC`.
 - **Storage & I/O:** `USB_UAS` (UASP for external USB-C drives), `Kyber` and `BFQ` I/O schedulers (runtime-selectable).
 - **Filesystems & NLS:** `NLS_UTF8`/`CODEPAGE_437`/`ISO8859_1`, `NTFS3` (LZX/XPRESS, 64-bit cluster, POSIX ACL), `Btrfs` (+POSIX ACL, `BLAKE2b`, `xxHash`), `exFAT`, `SquashFS` (LZ4/ZSTD/XZ/xattr), `CIFS` (SMB3 + xattr).
 - **Memory Management:** `MGLRU` (`CONFIG_LRU_GEN_ENABLED`), `THP` (`madvise`), and `DAMON` (`DAMON_PADDR` + `DAMON_RECLAIM`).
@@ -43,8 +44,8 @@ Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, a
 ### Reproducible CI & Exact kABI Verification
 - **Least-Privilege Workflow:** Compilation runs in a read-only job (`permissions: contents: read`); release publishing runs in a separate `release` job with `contents: write`.
 - **Exact GKI STG CRC Gate (`scripts/verify_kmi.sh`):** Parses `android/abi_gki_aarch64.stg` and verifies every compiled `vmlinux.symvers` symbol CRC bit-for-bit against stock GKI 6.1 — failing immediately before packaging if even a single symbol drifts. Also verifies the embedded `Image` banner/`vermagic`, `vmlinux` `.BTF` section, and `System.map`.
-- **Config Audit & Reproducibility:** Captures stock `config.base`, publishes `config.diff`, audits for `=m` fallbacks and `=m → =y` promotions, uses `SOURCE_DATE_EPOCH`/`KBUILD_BUILD_VERSION=1`/`ZERO_AR_DATE=1`, packs sorted `zip -9 -X` AnyKernel3 archives, and writes separate `Image`/`.zip` SHA-256 checksums to `build-info.json` and `SHA256SUMS`.
-- **Fast Builds:** Shallow kernel cloning with optional commit pinning (`kernel_ref`, `ksu_ref`), AOSP Clang cache, config-hashed `ccache` + `ld.lld` ThinLTO cache, and automatic 24 GB `zstd` ZRAM + NVMe swapfile when `lto_mode=full` is selected.
+- **Single-Source Config Audit:** Captures clean stock `config.base`, publishes `config.diff`, audits every option in `config/droidspaces.conf` and `config/extras.conf` for `=m` fallbacks and `=m → =y` promotions, uses `SOURCE_DATE_EPOCH`/`KBUILD_BUILD_VERSION=1`/`ZERO_AR_DATE=1`, packs sorted `zip -9 -X` AnyKernel3 archives, and writes `SHA256SUMS` + `build-info.json`.
+- **Fast Builds:** Shallow kernel cloning with commit pinning (`kernel_ref`, `ksu_ref`), safe incremental local re-runs, AOSP Clang cache, config-hashed `ccache` + `ld.lld` ThinLTO cache, and automatic ZRAM + NVMe swapfile when `lto_mode=full` is selected.
 - **Maintenance Workflows:** Weekly/manual **Check Upstream Updates** and 1-click **Cleanup Build Caches**.
 
 ---
@@ -79,10 +80,11 @@ AnyKernel3 only updates the GKI `Image` inside `boot` and never touches `vendor_
 
 ---
 
-## Building Yourself (GitHub Actions)
+## Building Yourself (GitHub Actions or Local)
 
+### GitHub Actions
 1. **Fork** this repository (keep your fork **Public** for 4 vCPU / 16 GB RAM GitHub runners).
-2. Open **Actions** → **Build LineageOS 24+ SM8650 (caihong) Kernel** → **Run workflow**:
+2. Open **Actions** → **Build LineageOS 24+ GKI 6.1 Kernel** → **Run workflow**:
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -95,30 +97,48 @@ AnyKernel3 only updates the GKI `Image` inside `boot` and never touches `vendor_
 | `enable_o3` | `false` | Experimental Clang `-O3` (`false` = stock `-O2`) |
 | `create_release` | `true` | Publish `.zip`, `config.diff`, `SHA256SUMS`, `build-info.json`, and helper scripts |
 
+### Local Build (Linux)
+```bash
+./scripts/build.sh
+./scripts/verify_kmi.sh
+./scripts/pack_anykernel.sh
+```
+Any variable from `device.conf` or `scripts/build.sh` can be overridden via environment (e.g. `LTO_MODE=none ENABLE_NTSYNC=0 ./scripts/build.sh`).
+
+---
+
+## Adapting for Another Device or Customizing
+
+1. **Edit `device.conf`** — change `DEVICE_NAME`, `DEVICE_CODENAME`, `SOC_NAME`, `KERNEL_REPO`, `MODULES_REPO`, and `DEFCONFIG_FRAGMENTS`. All build, verification, packaging, and GitHub Actions workflows read `device.conf` automatically.
+2. **Edit `anykernel3/anykernel.sh`** — update `device.name*` entries for your target device.
+3. **Edit `config/droidspaces.conf` or `config/extras.conf`** — add `CONFIG_FOO=y`, disable options with `CONFIG_FOO=n` or `# CONFIG_FOO is not set`, and the pre-build audit + Step Summary automatically track your changes.
+
 ---
 
 ## Repository Structure
 
 ```text
 .
+├── device.conf                 # Single source of truth: device, SoC, repos, defconfig & kABI guards
 ├── .github/workflows/
 │   ├── build.yml               # Main build, exact STG CRC gate & split-privilege release workflow
-│   ├── check-upstream.yml      # Weekly/manual LineageOS & KernelSU update checker
+│   ├── check-upstream.yml      # Weekly/manual upstream commit checker (reads device.conf)
 │   └── cleanup-cache.yml       # One-click GitHub Actions cache cleaner
 ├── anykernel3/
-│   └── anykernel.sh            # Minimal GKI 6.1 AnyKernel3 installer for caihong
+│   └── anykernel.sh            # Minimal GKI 6.1 AnyKernel3 installer
 ├── config/
 │   ├── droidspaces.conf        # GKI 6.1 kABI-safe Droidspaces options
 │   └── extras.conf             # Lean mainline Linux 6.1 extras
 ├── scripts/
+│   ├── lib.sh                  # Shared helpers (config editor, patcher, metadata, logging)
 │   ├── 99-caihong-tune.sh      # Optional KernelSU service.d boot tuning script
 │   ├── apply_droidspaces.sh    # Applies kABI padding patch & droidspaces.conf
 │   ├── apply_extras.sh         # Applies extras.conf & optional NTSync patches
-│   ├── build.sh                # Shallow clone, diffconfig audit, deterministic ccache & build
+│   ├── build.sh                # Clean/incremental clone, diffconfig audit, ccache & build
 │   ├── check_device.sh         # Post-flash on-device kernel, kCFI & module verification script
 │   ├── pack_anykernel.sh       # Packages reproducible AnyKernel3 zip, config.diff & SHA256SUMS
 │   ├── setup_ksu.sh            # Integrates official tiann/KernelSU
-│   ├── setup_toolchain.sh      # Fetches official AOSP Clang toolchain
+│   ├── setup_toolchain.sh      # Fetches official AOSP Clang toolchain atomically
 │   └── verify_kmi.sh           # Post-build exact STG CRC, Image banner, vermagic & BTF gate
 ├── LICENSE                     # The Unlicense (Public Domain)
 └── README.md

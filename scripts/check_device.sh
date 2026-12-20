@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Post-flash verification script for LineageOS 24+ SM8650 (OnePlus Pad 2 / caihong)
+# Post-flash verification script for GKI 6.1 LineageOS 24+ kernel
 # Usage: su -c sh check_device.sh
 
 PASS=0
@@ -10,7 +10,7 @@ ok()   { PASS=$((PASS + 1)); printf "  [OK]   %s\n" "$1"; }
 warn() { WARN=$((WARN + 1)); printf "  [WARN] %s\n" "$1"; }
 fail() { FAIL=$((FAIL + 1)); printf "  [FAIL] %s\n" "$1"; }
 
-echo "=== LineageOS 24+ SM8650 (caihong) Kernel Check ==="
+echo "=== LineageOS 24+ GKI 6.1 Kernel Check ==="
 
 # 1. Kernel Release & Vermagic
 KREL="$(uname -r)"
@@ -31,7 +31,7 @@ if [ -r /proc/modules ]; then
 fi
 
 if command -v dmesg >/dev/null 2>&1; then
-  ABI_ERRS="$(dmesg 2>/dev/null | grep -iE 'disagrees about version of symbol|Unknown symbol|vermagic|kcfi|cfi failure' | head -n 5 || true)"
+  ABI_ERRS="$(dmesg 2>/dev/null | grep -iE 'disagrees about version of symbol|Unknown symbol|vermagic.*should be|kcfi|cfi failure' | head -n 5 || true)"
   if [ -z "$ABI_ERRS" ]; then
     ok "dmesg: zero module vermagic / symbol CRC / kCFI errors"
   else
@@ -66,7 +66,7 @@ fi
 echo ""
 echo "[4] Droidspaces & kABI Guards (/proc/config.gz)"
 if [ -r /proc/config.gz ] && command -v zcat >/dev/null 2>&1; then
-  CFG_TMP="/dev/.caihong_cfg_$$"
+  CFG_TMP="/dev/.kernel_cfg_$$"
   trap 'rm -f "$CFG_TMP"' EXIT INT TERM
   zcat /proc/config.gz > "$CFG_TMP" 2>/dev/null || true
   if [ -s "$CFG_TMP" ]; then
@@ -107,17 +107,21 @@ if command -v tc >/dev/null 2>&1 && [ -d /sys/class/net/wlan0 ]; then
 fi
 ok "tcp_fastopen=$TFO | tcp_ecn=$ECN"
 
-# 6. Storage & I/O Scheduler
+# 6. Storage & I/O Scheduler (all non-removable SCSI/UFS block devices)
 echo ""
 echo "[6] Storage & I/O"
-for dev in sda sde; do
-  if [ -r "/sys/block/$dev/queue/scheduler" ]; then
-    SCHED="$(cat "/sys/block/$dev/queue/scheduler")"
-    RA="$(cat "/sys/block/$dev/queue/read_ahead_kb" 2>/dev/null || echo 'n/a')"
-    IOST="$(cat "/sys/block/$dev/queue/iostats" 2>/dev/null || echo 'n/a')"
-    ok "/dev/$dev scheduler: $SCHED (read_ahead_kb=$RA, iostats=$IOST)"
-  fi
+FOUND_BLK=0
+for d in /sys/block/sd*; do
+  [ -r "$d/queue/scheduler" ] || continue
+  [ "$(cat "$d/removable" 2>/dev/null)" = "1" ] && continue
+  FOUND_BLK=1
+  DEV="${d##*/}"
+  SCHED="$(cat "$d/queue/scheduler")"
+  RA="$(cat "$d/queue/read_ahead_kb" 2>/dev/null || echo 'n/a')"
+  IOST="$(cat "$d/queue/iostats" 2>/dev/null || echo 'n/a')"
+  ok "/dev/$DEV scheduler: $SCHED (read_ahead_kb=$RA, iostats=$IOST)"
 done
+[ "$FOUND_BLK" -eq 0 ] && warn "No non-removable /sys/block/sd* devices found"
 
 # 7. Memory & ZRAM
 echo ""
