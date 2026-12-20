@@ -33,7 +33,7 @@ Delivers **official KernelSU**, **full kABI-safe Droidspaces container support**
 - **NTSync (`/dev/ntsync`, optional, root-only):** Backported via [`WildKernels/kernel_patches`](https://github.com/WildKernels/kernel_patches) for Android 14 / 6.1 with standard root-only permissions.
 
 ### Lean Mainline Linux 6.1 Extras (`config/extras.conf`)
-Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, and introduces zero stock `=m → =y` promotions:
+Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, and avoids any transitive stock `=m → =y` promotions (only the 3 explicitly requested USB-Serial/ACM drivers promote from `=m` to `=y`):
 - **Networking:** `TCP BBR` + `FQ` (compiled-in defaults), `FQ_CODEL`, `CAKE`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`, `INET_TCP_DIAG`/`UDP_DIAG`.
 - **Container / Emulation Syscalls:** `FHANDLE`, `BINFMT_MISC`.
 - **Storage & I/O:** `USB_UAS` (UASP for external USB-C drives), `Kyber` I/O scheduler (runtime-selectable).
@@ -54,7 +54,7 @@ Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, a
 
 GKI 6.1 devices load prebuilt vendor modules from `vendor_dlkm`. Any change to core kernel struct layouts breaks symbol CRCs and causes boot hangs. This repository strictly enforces:
 
-- **Hard-blocked (CI fails immediately if enabled):** `CONFIG_CFS_BANDWIDTH`, `CONFIG_CGROUP_PIDS`, `CONFIG_BRIDGE_NETFILTER`, `CONFIG_NF_TABLES` (alters `struct sk_buff` & `struct net`), `CONFIG_DEVTMPFS_MOUNT`.
+- **Hard-blocked (CI fails immediately if enabled):** `CONFIG_CFS_BANDWIDTH`, `CONFIG_CGROUP_PIDS`, `CONFIG_BRIDGE_NETFILTER`, `CONFIG_NF_TABLES` (alters `struct sk_buff` & `struct net`), `CONFIG_IPVLAN` / `CONFIG_NET_L3_MASTER_DEV` (alters `struct net_device`), `CONFIG_DEVTMPFS_MOUNT`.
 - **Intentionally omitted:** `CONFIG_KSM`, `CONFIG_VRF`, out-of-tree scheduler/kABI patches (`BORE`, `EEVDF`, `sched_ext`), `CONFIG_HZ` overrides, and custom ZRAM/charging hacks.
 - **Stock defaults preserved:** `-O2` + `ThinLTO` build defaults, Qualcomm `walt` CPU governor, and `CONFIG_RCU_LAZY=y` + `CONFIG_RCU_LAZY_DEFAULT_OFF=y`.
 
