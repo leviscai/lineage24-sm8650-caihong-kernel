@@ -5,7 +5,9 @@
 ### AnyKernel setup
 properties() { '
 kernel.string=LineageOS 24+ SM8650 (caihong) | KernelSU + Droidspaces
-do.devicecheck=1
+# Disabled: Oplus/LineageOS regional SKUs report varying ro.product.device
+# (e.g. OP5CF9L1 / OPD2403 / caihong); safety is enforced by the 6.1.* check below.
+do.devicecheck=0
 do.modules=0
 do.systemless=0
 do.cleanup=1
