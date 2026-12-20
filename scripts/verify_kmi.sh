@@ -255,6 +255,7 @@ safe_banner = banner.replace('"', '\\"').replace("$", "\\$").replace("`", "")
 with open(meta_path, "a", encoding="utf-8") as f:
     f.write(f'KMI_CHECK_STATUS="{status}"\n')
     f.write(f'KMI_EXPORTED_SYMBOLS="{len(exported)}"\n')
+    f.write(f'KMI_STG_CHECKED="{stg_checked}"\n')
     f.write(f'KMI_CRC_MISMATCHES="{len(crc_mismatches)}"\n')
     f.write(f'KMI_VERMAGIC_CLEAN="{str(vermagic_clean).lower()}"\n')
     f.write(f'KMI_BTF_PRESENT="{str(btf_present).lower()}"\n')

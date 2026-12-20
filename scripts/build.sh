@@ -292,6 +292,7 @@ ex_missing = sorted(k for k, v in ex_req.items() if v == "y" and k not in final_
 
 requested_y = {k for k, v in {**ds_req, **ex_req}.items() if v == "y"}
 m_to_y_all = sorted(k for k, v in base_cfg.items() if v == "m" and final_cfg.get(k) == "y")
+m_to_y_requested = [k for k in m_to_y_all if k in requested_y]
 m_to_y_unexpected = [k for k in m_to_y_all if k not in requested_y]
 
 with open(summary_path, "a", encoding="utf-8") as sf:
@@ -304,11 +305,14 @@ with open(summary_path, "a", encoding="utf-8") as sf:
         sf.write(f"\n> ⚠️ **Extras resolved to `=m`:** `{'`, `'.join(ex_mod)}`\n")
     if ex_missing:
         print(f"[build] WARN: Extras options not enabled after defconfig: {', '.join(ex_missing)}")
+    if m_to_y_requested:
+        print(f"[build] INFO: Explicit .conf stock =m -> =y promotions ({len(m_to_y_requested)}): {', '.join(m_to_y_requested)}")
+        sf.write(f"\n> ℹ️ **Explicit `.conf` stock `=m` → `=y` promotions ({len(m_to_y_requested)}):** `{'`, `'.join(m_to_y_requested[:20])}`\n")
     if m_to_y_unexpected:
-        print(f"[build] WARN: Stock =m options promoted to =y (check system_dlkm impact): {', '.join(m_to_y_unexpected)}")
-        sf.write(f"\n> ℹ️ **Stock `=m` → `=y` promotions ({len(m_to_y_unexpected)}):** `{'`, `'.join(m_to_y_unexpected[:20])}`\n")
-    else:
-        print("[build] OK: Zero unexpected stock =m -> =y promotions.")
+        print(f"[build] WARN: Transitive stock =m -> =y promotions ({len(m_to_y_unexpected)}): {', '.join(m_to_y_unexpected)}")
+        sf.write(f"\n> ⚠️ **Transitive stock `=m` → `=y` promotions ({len(m_to_y_unexpected)}):** `{'`, `'.join(m_to_y_unexpected[:20])}`\n")
+    if not m_to_y_requested and not m_to_y_unexpected:
+        print("[build] OK: Zero stock =m -> =y promotions.")
 PYEOF
 
 # Hard kABI & Android safety guard: abort immediately if dangerous options turned on

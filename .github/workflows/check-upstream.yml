@@ -33,7 +33,11 @@ jobs:
           set -euo pipefail
 
           get_head() {
-            git ls-remote "$1" "refs/heads/$2" | awk '{print $1}' | head -n 1
+            local sha
+            sha="$(git ls-remote "$1" "refs/heads/$2" | awk '{print $1}' | head -n 1)"
+            [ -n "$sha" ] || sha="$(git ls-remote "$1" "refs/tags/$2^{}" | awk '{print $1}' | head -n 1)"
+            [ -n "$sha" ] || sha="$(git ls-remote "$1" "refs/tags/$2" | awk '{print $1}' | head -n 1)"
+            printf '%s' "$sha"
           }
 
           UP_KERNEL="$(get_head https://github.com/LineageOS/android_kernel_oneplus_sm8650.git "$LINEAGE_BRANCH")"

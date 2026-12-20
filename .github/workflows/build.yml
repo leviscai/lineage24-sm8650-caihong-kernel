@@ -248,7 +248,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.meta.outputs.zip_name }}
+          name: caihong-${{ inputs.lineage_branch }}-${{ github.run_number }}
           path: |
             dist/*.zip
             dist/*.sha256
@@ -272,7 +272,7 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.build.outputs.zip_name }}
+          name: caihong-${{ inputs.lineage_branch }}-${{ github.run_number }}
           path: dist
 
       - name: Publish GitHub Release

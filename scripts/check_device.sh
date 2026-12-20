@@ -67,6 +67,7 @@ echo ""
 echo "[4] Droidspaces & kABI Guards (/proc/config.gz)"
 if [ -r /proc/config.gz ] && command -v zcat >/dev/null 2>&1; then
   CFG_TMP="/dev/.caihong_cfg_$$"
+  trap 'rm -f "$CFG_TMP"' EXIT INT TERM
   zcat /proc/config.gz > "$CFG_TMP" 2>/dev/null || true
   if [ -s "$CFG_TMP" ]; then
     for opt in CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE CONFIG_IPC_NS CONFIG_PID_NS CONFIG_USER_NS CONFIG_DEVTMPFS CONFIG_MACVLAN CONFIG_IP6_NF_NAT CONFIG_TMPFS_XATTR CONFIG_KSU; do
