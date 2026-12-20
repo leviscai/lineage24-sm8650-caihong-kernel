@@ -241,7 +241,7 @@ if [ "$ENABLE_NTSYNC" = "1" ] || [ "$ENABLE_NTSYNC" = "true" ]; then
 fi
 
 EXTRA_FLAGS=(
-  CONFIG_TCP_CONG_BBR CONFIG_TCP_CONG_WESTWOOD CONFIG_NET_SCH_FQ CONFIG_NET_SCH_FQ_CODEL
+  CONFIG_TCP_CONG_BBR CONFIG_TCP_CONG_WESTWOOD CONFIG_NET_SCH_FQ CONFIG_DEFAULT_FQ CONFIG_NET_SCH_FQ_CODEL
   CONFIG_NET_SCH_CAKE CONFIG_IP_NF_TARGET_TTL CONFIG_WIREGUARD CONFIG_VXLAN CONFIG_IPVLAN
   CONFIG_NF_TABLES CONFIG_NFT_TPROXY CONFIG_NFT_SOCKET CONFIG_NFT_FIB_INET
   CONFIG_FHANDLE CONFIG_BINFMT_MISC CONFIG_MQ_IOSCHED_KYBER CONFIG_IOSCHED_BFQ
@@ -345,7 +345,7 @@ make "${MAKE_ARGS[@]}" -j"$JOBS" Image
 CCACHE_SUMMARY="disabled"
 if [ "$USE_CCACHE" = "1" ] && command -v ccache >/dev/null 2>&1; then
   ccache -s || true
-  CCACHE_SUMMARY="$(ccache -s 2>/dev/null | grep -iE 'Hits:|Hit rate|Cache size' | tr '\n' ' ' | tr -d '"\$' | sed 's/  */ /g; s/^ //; s/ $//' || echo 'enabled')"
+  CCACHE_SUMMARY="$(ccache -s 2>/dev/null | awk '/Hits:|Cache size/ && !seen[$1]++ {gsub(/["$]/, ""); printf "%s ", $0}' | sed 's/  */ /g; s/^ //; s/ $//' || echo 'enabled')"
 fi
 
 KERNEL_RELEASE="$(make -s "${MAKE_ARGS[@]}" kernelrelease 2>/dev/null | tail -n 1 | tr -d '[:space:]')"

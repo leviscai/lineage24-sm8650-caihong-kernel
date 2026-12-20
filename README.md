@@ -39,7 +39,7 @@ Every option in `extras.conf` exists in mainline Linux 6.1 and is audited to pre
 - **Filesystems & NLS:** `NLS_UTF8`/`CODEPAGE_437`/`ISO8859_1`, `NTFS3` (LZX/XPRESS, 64-bit cluster, POSIX ACL), `Btrfs` (+POSIX ACL), `XFS` (+POSIX ACL), `exFAT`, `SquashFS` (LZ4/ZSTD/XZ/xattr), `ISO9660` (`Joliet` + `ZISOFS`), `UDF`, `AutoFS`, `CIFS` (SMB3 + xattr), `NFSv4.0/4.1/4.2`.
 - **Crypto & `AF_ALG`:** `Serpent`, `Twofish`, `LRW`, `Whirlpool`, `RIPEMD-160`, `Camellia`, `SHA3`, `BLAKE2b`, `xxHash`, and userspace `AF_ALG` (`HASH`/`SKCIPHER`/`AEAD`).
 - **Memory Management:** `MGLRU` (`CONFIG_LRU_GEN_ENABLED`), `THP` (`madvise`), and `DAMON` (`DAMON_PADDR` + `DAMON_RECLAIM`).
-- **Input & Peripherals:** `UHID`, `INPUT_UINPUT` (Sunshine/Moonlight & virtual input), USB-Ethernet (`r8152`, `rtl8153_ecm`, `ax88179_178a`, `ax8817x`, `cdc_ether`, `rndis_host`), USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `pl2303`, `cdc_acm`), Logitech Unifying/Bolt (`HID_LOGITECH_HIDPP`), Drawing Tablets & Keyboards (`HID_UCLOGIC`, `HID_APPLE`, `HID_LENOVO`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo).
+- **Input & Peripherals:** `UHID`, `INPUT_UINPUT` (Sunshine/Moonlight & virtual input), USB-Ethernet (via stock GKI `system_dlkm` modules), USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `pl2303`, `cdc_acm`), Logitech Unifying/Bolt (`HID_LOGITECH_HIDPP`), Drawing Tablets & Keyboards (`HID_UCLOGIC`, `HID_APPLE`, `HID_LENOVO`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo).
 
 ### Fast, Reproducible CI Pipeline
 - **Least-Privilege Security:** Compilation runs in a strictly read-only job (`permissions: contents: read`); publishing runs in a separate `release` job with `contents: write`.
