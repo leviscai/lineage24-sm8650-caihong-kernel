@@ -34,9 +34,9 @@ Delivers **official KernelSU**, **full kABI-safe Droidspaces container support**
 
 ### Lean Mainline Linux 6.1 Extras (`config/extras.conf`)
 Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, and introduces zero stock `=m → =y` promotions:
-- **Networking:** `TCP BBR` + `FQ` (compiled-in defaults), `FQ_CODEL`, `CAKE`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`, `IPVLAN`, `INET_TCP_DIAG`/`UDP_DIAG`.
+- **Networking:** `TCP BBR` + `FQ` (compiled-in defaults), `FQ_CODEL`, `CAKE`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`, `INET_TCP_DIAG`/`UDP_DIAG`.
 - **Container / Emulation Syscalls:** `FHANDLE`, `BINFMT_MISC`.
-- **Storage & I/O:** `USB_UAS` (UASP for external USB-C drives), `Kyber` and `BFQ` I/O schedulers (runtime-selectable).
+- **Storage & I/O:** `USB_UAS` (UASP for external USB-C drives), `Kyber` I/O scheduler (runtime-selectable).
 - **Filesystems & NLS:** `NLS_UTF8`/`CODEPAGE_437`/`ISO8859_1`, `NTFS3` (LZX/XPRESS, 64-bit cluster, POSIX ACL), `Btrfs` (+POSIX ACL, `BLAKE2b`, `xxHash`), `exFAT`, `SquashFS` (LZ4/ZSTD/XZ/xattr), `CIFS` (SMB3 + xattr).
 - **Memory Management:** `MGLRU` (`CONFIG_LRU_GEN_ENABLED`), `THP` (`madvise`), and `DAMON` (`DAMON_PADDR` + `DAMON_RECLAIM`).
 - **Input & Peripherals:** `UHID`, `INPUT_UINPUT`, USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `pl2303`, `cdc_acm`), Logitech Unifying/Bolt (`HID_LOGITECH_HIDPP`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo). USB-Ethernet adapters use stock GKI `system_dlkm` modules.

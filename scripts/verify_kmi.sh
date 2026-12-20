@@ -34,33 +34,13 @@ ENABLE_NTSYNC="${ENABLE_NTSYNC:-1}"
 NTSYNC_FLAG="0"
 is_true "$ENABLE_NTSYNC" && NTSYNC_FLAG="1"
 
-STRICT_STG_CRC="${STRICT_STG_CRC:-1}"
-HAS_VENDOR_FRAGMENTS="0"
-[ "${#DEFCONFIG_FRAGMENTS[@]}" -gt 0 ] && HAS_VENDOR_FRAGMENTS="1"
-
-case "${STRICT_STG_CRC,,}" in
-  auto)
-    if [ "$HAS_VENDOR_FRAGMENTS" = "1" ]; then
-      STRICT_STG_FLAG="0"
-    else
-      STRICT_STG_FLAG="1"
-    fi
-    ;;
-  *)
-    STRICT_STG_FLAG="0"
-    is_true "$STRICT_STG_CRC" && STRICT_STG_FLAG="1"
-    ;;
-esac
-
-STOCK_SYMVERS="${STOCK_SYMVERS:-}"
-
-log "Running post-build KMI, GKI CRC (strict_stg=${STRICT_STG_FLAG}), vermagic & BTF verification..."
+log "Running post-build KMI, exact GKI CRC, vermagic & BTF verification..."
 
 KMI_KV_FILE="$(mktemp "${TMPDIR:-/tmp}/kmi-kv-XXXXXX")"
 trap 'rm -f "$KMI_KV_FILE"' EXIT
 
 RC=0
-python3 - "$IMAGE_PATH" "$OUT_DIR" "$KERNEL_DIR" "$KERNEL_RELEASE" "$NTSYNC_FLAG" "$WORK_DIR" "$KMI_KV_FILE" "$STRICT_STG_FLAG" "$HAS_VENDOR_FRAGMENTS" "$STOCK_SYMVERS" "${KERNEL_COMMIT:-}" <<'PYEOF' || RC=$?
+python3 - "$IMAGE_PATH" "$OUT_DIR" "$KERNEL_DIR" "$KERNEL_RELEASE" "$NTSYNC_FLAG" "$WORK_DIR" "$KMI_KV_FILE" "${KERNEL_COMMIT:-}" <<'PYEOF' || RC=$?
 import glob
 import os
 import re
@@ -68,7 +48,7 @@ import shutil
 import subprocess
 import sys
 
-image_path, out_dir, kernel_dir, kernel_release, ntsync_flag, work_dir, kv_path, strict_stg_flag, has_vendor_frags, stock_symvers_path, kernel_commit = sys.argv[1:12]
+image_path, out_dir, kernel_dir, kernel_release, ntsync_flag, work_dir, kv_path, kernel_commit = sys.argv[1:9]
 
 status = "PASS"
 warnings = []
@@ -188,45 +168,16 @@ if os.path.isfile(stg_path) and exported:
     if stg_checked > 0:
         if not crc_mismatches:
             rows.append(("GKI STG exact CRC match", f"✅ `{stg_checked}/{stg_checked}` symbols identical (0 kABI drift)"))
-        elif strict_stg_flag == "1":
+        else:
             sample = ", ".join(f"{s} (0x{e:08x}!=0x{g:08x})" for s, e, g in crc_mismatches[:10])
             failures.append(f"kABI CRC BREAK! {len(crc_mismatches)}/{stg_checked} GKI symbols changed CRC: {sample}")
             rows.append(("GKI STG exact CRC match", f"❌ `{len(crc_mismatches)}/{stg_checked}` CRC mismatches (kABI BROKEN!)"))
-        else:
-            reason = "expected with vendor defconfig fragments" if has_vendor_frags == "1" else "STRICT_STG_CRC=0"
-            rows.append(("GKI STG CRC vs AOSP", f"ℹ️ `{len(crc_mismatches)}/{stg_checked}` differ from AOSP pure-GKI STG ({reason})"))
     else:
         rows.append(("GKI STG exact CRC match", "ℹ️ skipped (no overlapping STG symbols)"))
 elif not os.path.isfile(stg_path):
     rows.append(("GKI STG exact CRC match", "ℹ️ skipped (abi_gki_aarch64.stg not found)"))
 else:
     rows.append(("GKI STG exact CRC match", "❌ skipped (no exported symvers)"))
-
-# 3b. Optional exact CRC check against a user-supplied stock LineageOS vmlinux.symvers
-if stock_symvers_path and os.path.isfile(stock_symvers_path) and exported:
-    stock_crcs = {}
-    with open(stock_symvers_path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            parts = line.strip().split()
-            if len(parts) >= 2:
-                try:
-                    stock_crcs[parts[1]] = int(parts[0], 16)
-                except ValueError:
-                    pass
-    stock_checked = 0
-    stock_mismatches = []
-    for sym, exp_crc in stock_crcs.items():
-        if sym in exported:
-            stock_checked += 1
-            if exported[sym] != exp_crc:
-                stock_mismatches.append((sym, exp_crc, exported[sym]))
-    if stock_checked > 0:
-        if not stock_mismatches:
-            rows.append(("Stock symvers exact CRC", f"✅ `{stock_checked}/{stock_checked}` identical (0 kABI drift)"))
-        else:
-            sample = ", ".join(f"{s} (0x{e:08x}!=0x{g:08x})" for s, e, g in stock_mismatches[:10])
-            failures.append(f"Stock kABI CRC BREAK! {len(stock_mismatches)}/{stock_checked} symbols changed CRC: {sample}")
-            rows.append(("Stock symvers exact CRC", f"❌ `{len(stock_mismatches)}/{stock_checked}` CRC mismatches"))
 
 # 4. GKI KMI symbol list coverage
 kmi_lists = sorted(
@@ -311,7 +262,7 @@ with open(report_path, "w", encoding="utf-8") as f:
     f.write("| --- | --- |\n")
     for k, v in rows:
         f.write(f"| {k} | {v} |\n")
-    if crc_mismatches and strict_stg_flag == "1":
+    if crc_mismatches:
         f.write("\n### ❌ Broken GKI Symbol CRCs (first 25)\n\n")
         f.write("| Symbol | Expected (Stock STG) | Compiled (`vmlinux.symvers`) |\n")
         f.write("| --- | --- | --- |\n")
