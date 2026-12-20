@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Post-build KMI / vermagic / symbol CRC / BTF verification gate.
-# Verifies compiled Image banner, vmlinux.symvers/Module.symvers CRCs,
-# GKI KMI symbol list coverage, vmlinux .BTF section, and key kernel symbols.
+# Post-build KMI / vermagic / exact GKI STG CRC / BTF verification gate.
+# Verifies compiled Image banner, vmlinux.symvers CRCs against stock
+# android/abi_gki_aarch64.stg (fail-fast on ANY CRC drift), GKI KMI symbol list
+# coverage, vmlinux .BTF section, and key kernel symbols.
 # ==============================================================================
 set -euo pipefail
 
@@ -26,7 +27,7 @@ if [ ! -f "$IMAGE_PATH" ]; then
   exit 1
 fi
 
-echo "[kmi] Running post-build KMI, vermagic & BTF verification..."
+echo "[kmi] Running post-build KMI, exact GKI CRC, vermagic & BTF verification..."
 
 python3 - "$IMAGE_PATH" "$OUT_DIR" "$KERNEL_DIR" "$KERNEL_RELEASE" "$ENABLE_NTSYNC" "$WORK_DIR" <<'PYEOF'
 import glob
@@ -84,9 +85,13 @@ if symvers_path:
         for line in f:
             parts = line.strip().split()
             if len(parts) >= 2:
-                crc, sym = parts[0], parts[1]
-                exported[sym] = crc
-                if crc in ("0x00000000", "0x0"):
+                crc_raw, sym = parts[0], parts[1]
+                try:
+                    crc_int = int(crc_raw, 16)
+                except ValueError:
+                    crc_int = 0
+                exported[sym] = crc_int
+                if crc_int == 0:
                     zero_crc_count += 1
     rows.append(("Exported symbols", f"✅ `{len(exported)}` (`{os.path.basename(symvers_path)}`)"))
     if zero_crc_count > 0:
@@ -98,7 +103,58 @@ else:
     warnings.append("Neither Module.symvers nor vmlinux.symvers found (Image-only build without modpost symvers)")
     rows.append(("Exported symbols", "⚠️ symvers file not generated"))
 
-# 3. Check GKI KMI symbol list coverage if present in kernel tree
+# 3. Exact GKI kABI CRC comparison against android/abi_gki_aarch64.stg (fail-fast on ANY CRC drift!)
+stg_path = os.path.join(kernel_dir, "android", "abi_gki_aarch64.stg")
+crc_mismatches = []
+stg_checked = 0
+if os.path.isfile(stg_path) and exported:
+    in_sym = False
+    cur_name = None
+    cur_crc = None
+    cur_defined = False
+    stg_crcs = {}
+    with open(stg_path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            s = line.strip()
+            if s.startswith("elf_symbol {"):
+                in_sym = True
+                cur_name = None
+                cur_crc = None
+                cur_defined = False
+            elif in_sym:
+                if s == "}":
+                    if cur_defined and cur_name and cur_crc is not None:
+                        stg_crcs[cur_name] = cur_crc
+                    in_sym = False
+                elif s.startswith('name: "'):
+                    cur_name = s[7:-1]
+                elif s == "is_defined: true":
+                    cur_defined = True
+                elif s.startswith("crc: 0x"):
+                    try:
+                        cur_crc = int(s.split("crc:")[1].strip(), 16)
+                    except ValueError:
+                        cur_crc = None
+
+    for sym, exp_crc in stg_crcs.items():
+        if sym in exported:
+            stg_checked += 1
+            if exported[sym] != exp_crc:
+                crc_mismatches.append((sym, exp_crc, exported[sym]))
+
+    if stg_checked > 0:
+        if not crc_mismatches:
+            rows.append(("GKI STG exact CRC match", f"✅ `{stg_checked}/{stg_checked}` symbols identical (0 kABI drift)"))
+        else:
+            sample = ", ".join(f"{s} (0x{e:08x}!=0x{g:08x})" for s, e, g in crc_mismatches[:10])
+            failures.append(f"kABI CRC BREAK! {len(crc_mismatches)}/{stg_checked} GKI symbols changed CRC: {sample}")
+            rows.append(("GKI STG exact CRC match", f"❌ `{len(crc_mismatches)}/{stg_checked}` CRC mismatches (kABI BROKEN!)"))
+    else:
+        rows.append(("GKI STG exact CRC match", "ℹ️ skipped (no overlapping STG symbols)"))
+else:
+    rows.append(("GKI STG exact CRC match", "ℹ️ skipped (abi_gki_aarch64.stg not found)"))
+
+# 4. Check GKI KMI symbol list coverage if present in kernel tree
 kmi_lists = sorted(
     p for p in glob.glob(os.path.join(kernel_dir, "android", "abi_gki_aarch64*"))
     if os.path.isfile(p) and not p.endswith((".xml", ".stg", ".md"))
@@ -119,12 +175,11 @@ if kmi_lists and exported:
             rows.append(("GKI KMI symbol list", f"✅ `{covered}/{len(required_kmi)}` present"))
         else:
             pct = (covered / len(required_kmi)) * 100.0
-            warnings.append(f"{len(missing)}/{len(required_kmi)} KMI list symbols not in {os.path.basename(symvers_path)} (covered {pct:.1f}%)")
-            rows.append(("GKI KMI symbol list", f"⚠️ `{covered}/{len(required_kmi)}` ({pct:.1f}%)"))
+            rows.append(("GKI KMI symbol list", f"ℹ️ `{covered}/{len(required_kmi)}` in vmlinux ({pct:.1f}%; rest in system_dlkm)"))
 else:
     rows.append(("GKI KMI symbol list", "ℹ️ skipped (no symbol list or symvers)"))
 
-# 4. Verify key symbols in System.map (KernelSU + optional NTSync)
+# 5. Verify key symbols in System.map (KernelSU + optional NTSync)
 sysmap_path = os.path.join(out_dir, "System.map")
 if os.path.isfile(sysmap_path):
     with open(sysmap_path, "r", encoding="utf-8", errors="replace") as f:
@@ -144,7 +199,7 @@ if os.path.isfile(sysmap_path):
             failures.append("NTSync enabled but no ntsync_* symbols found in System.map")
             rows.append(("NTSync symbols", "❌ NOT FOUND"))
 
-# 5. Verify .BTF section inside vmlinux when CONFIG_DEBUG_INFO_BTF=y
+# 6. Verify .BTF section inside vmlinux when CONFIG_DEBUG_INFO_BTF=y
 btf_present = False
 cfg_path = os.path.join(out_dir, ".config")
 vmlinux_path = os.path.join(out_dir, "vmlinux")
@@ -166,7 +221,7 @@ elif btf_enabled:
     warnings.append("Could not inspect .BTF section (vmlinux or readelf unavailable)")
     rows.append(("vmlinux `.BTF` section", "⚠️ skipped"))
 
-# 6. Record config.diff summary
+# 7. Record config.diff summary
 diff_path = os.path.join(work_dir, "config.diff")
 if os.path.isfile(diff_path):
     with open(diff_path, "r", encoding="utf-8", errors="replace") as f:
@@ -184,6 +239,12 @@ with open(report_path, "w", encoding="utf-8") as f:
     f.write("| --- | --- |\n")
     for k, v in rows:
         f.write(f"| {k} | {v} |\n")
+    if crc_mismatches:
+        f.write("\n### ❌ Broken GKI Symbol CRCs (first 25)\n\n")
+        f.write("| Symbol | Expected (Stock STG) | Compiled (`vmlinux.symvers`) |\n")
+        f.write("| --- | --- | --- |\n")
+        for s, e, g in crc_mismatches[:25]:
+            f.write(f"| `{s}` | `0x{e:08x}` | `0x{g:08x}` |\n")
     if banner:
         f.write(f"\n> **Compiled Banner:** `{banner}`\n")
 
@@ -192,11 +253,12 @@ safe_banner = banner.replace('"', '\\"').replace("$", "\\$").replace("`", "")
 with open(meta_path, "a", encoding="utf-8") as f:
     f.write(f'KMI_CHECK_STATUS="{status}"\n')
     f.write(f'KMI_EXPORTED_SYMBOLS="{len(exported)}"\n')
+    f.write(f'KMI_CRC_MISMATCHES="{len(crc_mismatches)}"\n')
     f.write(f'KMI_VERMAGIC_CLEAN="{str(vermagic_clean).lower()}"\n')
     f.write(f'KMI_BTF_PRESENT="{str(btf_present).lower()}"\n')
     f.write(f'KERNEL_BANNER="{safe_banner}"\n')
 
-print(f"[kmi] Status: {status} | Exported symbols: {len(exported)} | Clean vermagic: {vermagic_clean} | BTF: {btf_present}")
+print(f"[kmi] Status: {status} | Exported: {len(exported)} | STG CRC checked: {stg_checked} | Mismatches: {len(crc_mismatches)} | BTF: {btf_present}")
 for k, v in rows:
     print(f"  - {k}: {v}")
 for w in warnings:

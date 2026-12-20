@@ -34,7 +34,7 @@ Designed to deliver **official KernelSU**, **full kABI-safe Droidspaces containe
 
 ### Audited Mainline Linux 6.1 Extras (`config/extras.conf`)
 Every option in `extras.conf` exists in mainline Linux 6.1 and is audited to preserve GKI 6.1 kABI compatibility:
-- **Networking & Tunnels:** `TCP BBR` + `FQ` default qdisc, `FQ_CODEL`, `CAKE`, `PIE`, `TCP Westwood`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`, `IPVLAN`, `MACVTAP`, `GENEVE`, `GRE`, `IPIP`, `INET_TCP_DIAG`/`UDP_DIAG`, and full `nftables` (`NF_TABLES` + `NFT_NAT`/`MASQ`/`COMPAT`/`TPROXY`/`SOCKET`/`FIB`/`LIMIT`/`QUOTA`/`HASH`/`LOG`/`OBJREF` for sing-box/mihomo/Tailscale).
+- **Networking & Tunnels:** `TCP BBR` + `FQ` default qdisc, `FQ_CODEL`, `CAKE`, `PIE`, `TCP Westwood`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`, `IPVLAN`, `MACVTAP`, `GENEVE`, `GRE`, `IPIP`, `INET_TCP_DIAG`/`UDP_DIAG`.
 - **Storage & I/O:** `USB_UAS` (UASP for high-speed external USB-C drives), `Kyber` and `BFQ` I/O schedulers (runtime-selectable), `NBD` (Network Block Device), `BLK_DEV_SR` (USB optical/ISO drives).
 - **Filesystems & NLS:** `NLS_UTF8`/`CODEPAGE_437`/`ISO8859_1`, `NTFS3` (LZX/XPRESS, 64-bit cluster, POSIX ACL), `Btrfs` (+POSIX ACL), `XFS` (+POSIX ACL), `exFAT`, `SquashFS` (LZ4/ZSTD/XZ/xattr), `ISO9660` (`Joliet` + `ZISOFS`), `UDF`, `AutoFS`, `CIFS` (SMB3 + xattr), `NFSv4.0/4.1/4.2`.
 - **Crypto & `AF_ALG`:** `Serpent`, `Twofish`, `LRW`, `Whirlpool`, `RIPEMD-160`, `Camellia`, `SHA3`, `BLAKE2b`, `xxHash`, and userspace `AF_ALG` (`HASH`/`SKCIPHER`/`AEAD`).
@@ -46,7 +46,7 @@ Every option in `extras.conf` exists in mainline Linux 6.1 and is audited to pre
 - **Parallel Cloning & Pinning:** Clones kernel and modules trees in parallel with optional commit SHA/tag pinning (`kernel_ref`, `modules_ref`, `ksu_ref`).
 - **Caching & Reproducibility:** AOSP Clang toolchain cache, config/toolchain-hashed `ccache` & `ld.lld` **ThinLTO cache** (`cache_size_bytes=2g:prune_after=168h`), deterministic `SOURCE_DATE_EPOCH`/`KBUILD_BUILD_*`/`ZERO_AR_DATE=1`, and normalized `zip -X` AnyKernel3 packaging.
 - **Full LTO Runner Memory Boost:** Automatically configures 24 GB `zstd` ZRAM + up to 32 GB NVMe swapfile on GitHub runners when `lto_mode=full` is selected.
-- **Pre- & Post-Build Verification Gates:** Captures stock `config.base` to generate `config.diff`, audits for silent `=m` fallbacks and stock `=m → =y` promotions, enforces fail-fast `pahole`/kABI/`DEVTMPFS_MOUNT` guards, and runs `scripts/verify_kmi.sh` (compiled `Image` banner/`vermagic`, `symvers` CRCs, GKI KMI coverage, `vmlinux` `.BTF` section, and `System.map`).
+- **Pre- & Post-Build Verification Gates:** Captures stock `config.base` to generate `config.diff`, audits for silent `=m` fallbacks and stock `=m → =y` promotions, enforces fail-fast `pahole`/kABI/`DEVTMPFS_MOUNT` guards, and runs `scripts/verify_kmi.sh` (compiled `Image` banner/`vermagic`, exact `vmlinux.symvers` CRC comparison against `android/abi_gki_aarch64.stg` (fail-fast on any kABI drift), `vmlinux` `.BTF` section, and `System.map`).
 - **Release Provenance & Helper Scripts:** Publishes `AnyKernel3-*.zip`, `config.diff`, `SHA256SUMS`, `build-info.json` (source commits, compiler, separate `Image`/`.zip` SHA-256, KMI/BTF status, run URL), `check_device.sh`, and `99-caihong-tune.sh`.
 - **Maintenance Workflows:** Weekly/manual **Check Upstream Updates** workflow (no compile needed) and 1-click **Cleanup Build Caches**.
 
@@ -56,7 +56,7 @@ Every option in `extras.conf` exists in mainline Linux 6.1 and is audited to pre
 
 GKI 6.1 devices load prebuilt vendor modules from `vendor_dlkm`. Modifying core kernel struct layouts breaks symbol CRCs and causes bootloops. This repository strictly enforces:
 
-- **Hard-blocked (CI fails immediately if enabled):** `CONFIG_CFS_BANDWIDTH`, `CONFIG_CGROUP_PIDS`, `CONFIG_BRIDGE_NETFILTER`, `CONFIG_DEVTMPFS_MOUNT`.
+- **Hard-blocked (CI fails immediately if enabled):** `CONFIG_CFS_BANDWIDTH`, `CONFIG_CGROUP_PIDS`, `CONFIG_BRIDGE_NETFILTER`, `CONFIG_NF_TABLES` (alters `struct sk_buff` & `struct net`), `CONFIG_DEVTMPFS_MOUNT`.
 - **Intentionally omitted:** `CONFIG_KSM` (alters `struct mm_struct` on 6.1), `CONFIG_VRF` (unverified struct impact), out-of-tree scheduler/kABI patches (`BORE`, `EEVDF`, `sched_ext`), `CONFIG_HZ` overrides, and custom ZRAM/charging hacks.
 - **Stock defaults preserved:** Qualcomm `walt` CPU governor and Google's `CONFIG_RCU_LAZY=y` + `CONFIG_RCU_LAZY_DEFAULT_OFF=y`.
 

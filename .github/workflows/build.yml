@@ -192,7 +192,7 @@ jobs:
           echo "KernelSU:       Official tiann/KernelSU (ref: ${KSU_REF})"
           echo "Droidspaces:    All GKI 6.1 ABI-safe options + ${KABI_PATCH}"
           echo "NTSync:         ${ENABLE_NTSYNC} (root-only /dev/ntsync)"
-          echo "Extras:         BBRv1+FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, VXLAN/IPVLAN/GRE/IPIP/GENEVE, full nftables+TPROXY/FIB, FHANDLE/BINFMT_MISC, Kyber/BFQ, NTFS3/Btrfs/XFS/exFAT/SquashFS/ISO9660/UDF/AutoFS+NLS, CIFS/NFSv4.2, Crypto/AF_ALG, UASP/NBD/SR, UHID/UINPUT, MGLRU, THP(madvise), DAMON, USB-Eth/Serial/Gamepads/HID"
+          echo "Extras:         BBRv1+FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, VXLAN/IPVLAN/GRE/IPIP/GENEVE, FHANDLE/BINFMT_MISC, Kyber/BFQ, NTFS3/Btrfs/XFS/exFAT/SquashFS/ISO9660/UDF/AutoFS+NLS, CIFS/NFSv4.2, Crypto/AF_ALG, UASP/NBD/SR, UHID/UINPUT, MGLRU, THP(madvise), DAMON, USB-Eth/Serial/Gamepads/HID"
           echo "LTO mode:       ${LTO_MODE} | -O3: ${ENABLE_O3}"
 
       - name: Build kernel Image
@@ -294,7 +294,7 @@ jobs:
             - **KMI / Vermagic / BTF Check:** `${{ needs.build.outputs.kmi_status }}`
             - **Droidspaces:** All GKI 6.1 ABI-safe options + kABI patch (`${{ inputs.kabi_patch }}`)
             - **NTSync (root-only):** `${{ inputs.enable_ntsync }}`
-            - **Extras (kABI-safe):** BBRv1 + FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, VXLAN/IPVLAN/GRE/IPIP/GENEVE, full `nftables` (+TPROXY/SOCKET/FIB), FHANDLE, BINFMT_MISC, Kyber/BFQ, NTFS3/Btrfs/XFS/exFAT/SquashFS/ISO9660/UDF/AutoFS + NLS + POSIX ACLs, CIFS/NFSv4.2, VeraCrypt/Btrfs Crypto + `AF_ALG`, UASP/NBD/SR, UHID/UINPUT, MGLRU, THP (`madvise`), DAMON, USB-Ethernet/Serial/Gamepads & HID
+            - **Extras (kABI-safe):** BBRv1 + FQ, CAKE/PIE/FQ_CODEL, Westwood, TTL/HL, WireGuard, VXLAN/IPVLAN/GRE/IPIP/GENEVE, FHANDLE, BINFMT_MISC, Kyber/BFQ, NTFS3/Btrfs/XFS/exFAT/SquashFS/ISO9660/UDF/AutoFS + NLS + POSIX ACLs, CIFS/NFSv4.2, VeraCrypt/Btrfs Crypto + `AF_ALG`, UASP/NBD/SR, UHID/UINPUT, MGLRU, THP (`madvise`), DAMON, USB-Ethernet/Serial/Gamepads & HID
             - **LTO:** `${{ inputs.lto_mode }}` | **-O3:** `${{ inputs.enable_o3 }}` | **Build Time:** `${{ needs.build.outputs.build_elapsed }}`
             - **ZIP SHA256:** `${{ needs.build.outputs.sha256 }}`
             - **Image SHA256:** `${{ needs.build.outputs.image_sha256 }}`
