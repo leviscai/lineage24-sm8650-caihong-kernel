@@ -42,10 +42,10 @@ Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, a
 - **Input & Peripherals:** `UHID`, `INPUT_UINPUT`, USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `pl2303`, `cdc_acm`), Logitech Unifying/Bolt (`HID_LOGITECH_HIDPP`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo). USB-Ethernet adapters use stock GKI `system_dlkm` modules.
 
 ### Reproducible CI & Exact kABI Verification
-- **Least-Privilege Workflow:** Compilation runs in a read-only job (`permissions: contents: read`); release publishing runs in a separate `release` job with `contents: write`.
+- **Rolling Release Cache (`build-cache`):** Persists AOSP Clang, `ccache` (4 GB), and ThinLTO caches as `zstd -T0` tarballs in a rolling prerelease (`build-cache`) — immune to GitHub Actions' 7-day cache expiry and 10 GB quota, with parallel restore/upload.
 - **Exact GKI STG CRC Gate (`scripts/verify_kmi.sh`):** Parses `android/abi_gki_aarch64.stg` and verifies every compiled `vmlinux.symvers` symbol CRC bit-for-bit against stock GKI 6.1 — failing immediately before packaging if even a single symbol drifts. Also verifies the embedded `Image` banner/`vermagic`, `vmlinux` `.BTF` section, and `System.map`.
 - **Single-Source Config Audit:** Captures clean stock `config.base`, publishes `config.diff`, audits every option in `config/droidspaces.conf` and `config/extras.conf` for `=m` fallbacks and `=m → =y` promotions, uses `SOURCE_DATE_EPOCH`/`KBUILD_BUILD_VERSION=1`/`ZERO_AR_DATE=1`, packs sorted `zip -9 -X` AnyKernel3 archives, and writes `SHA256SUMS` + `build-info.json`.
-- **Fast Builds:** Shallow kernel cloning with commit pinning (`kernel_ref`, `ksu_ref`), safe incremental local re-runs, AOSP Clang cache, config-hashed `ccache` + `ld.lld` ThinLTO cache, and automatic ZRAM + NVMe swapfile when `lto_mode=full` is selected.
+- **Max-Speed Builds:** Ephemeral `/mnt` NVMe workspace (skips ~80s runner cleanup), universal ZRAM in all LTO modes (`zstd` 24 GB + NVMe overflow for `full`, `lz4` 16 GB for `thin`/`none`) with VM sysctl tuning, `HOSTCC=clang`/`HOSTLD=ld.lld`, `ccache` (`4G`, `compresslevel=1`, `inodecache`), 2 GB `ld.lld` ThinLTO cache, and parallel shallow cloning.
 - **Maintenance Workflows:** Weekly/manual **Check Upstream Updates** and 1-click **Cleanup Build Caches**.
 
 ---

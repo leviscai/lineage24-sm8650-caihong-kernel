@@ -113,6 +113,8 @@ MAKE_ARGS=(
   ARCH=arm64
   LLVM=1
   LLVM_IAS=1
+  HOSTCC=clang
+  HOSTLD=ld.lld
   CROSS_COMPILE=aarch64-linux-gnu-
   DEPMOD=depmod
 )
@@ -148,9 +150,12 @@ fi
 
 if is_true "$USE_CCACHE" && command -v ccache >/dev/null 2>&1; then
   export CCACHE_BASEDIR="$WORK_DIR"
+  export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-4G}"
   export CCACHE_NOHASHDIR=1
   export CCACHE_COMPILERCHECK=content
   export CCACHE_COMPRESS=1
+  export CCACHE_COMPRESSLEVEL=1
+  export CCACHE_INODECACHE=1
   export CCACHE_SLOPPINESS="pch_defines,time_macros,file_macro,include_file_mtime,include_file_ctime"
   MAKE_ARGS+=(CC="ccache clang")
   ccache -z || true
@@ -168,7 +173,7 @@ for arg in "\$@"; do
 done
 exec "${TOOLCHAIN_DIR}/bin/ld.lld" "\$@" \\
   --thinlto-cache-dir="${THINLTO_CACHE_DIR}" \\
-  --thinlto-cache-policy="cache_size_bytes=1g:prune_after=168h" \\
+  --thinlto-cache-policy="cache_size_bytes=2g:prune_after=168h" \\
   --thinlto-jobs="\$(nproc)"
 EOF
   chmod +x "$LD_WRAPPER"
@@ -332,7 +337,7 @@ print(f"[build] OK: {len(required)} required + {len(ex_req)} extra options audit
 PYEOF
 
 # 10. Compile kernel Image (vmlinux automatically runs MODPOST and writes vmlinux.symvers)
-JOBS="$(nproc)"
+JOBS="${JOBS:-$(( $(nproc) + 1 ))}"
 log "Compiling Image using $JOBS threads..."
 make "${MAKE_ARGS[@]}" -j"$JOBS" Image
 

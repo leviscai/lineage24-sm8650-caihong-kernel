@@ -56,7 +56,6 @@ concurrency:
   group: build-${{ inputs.lineage_branch }}
   cancel-in-progress: false
 
-# Least-privilege default: compilation job has read-only repository access.
 permissions:
   contents: read
 
@@ -65,7 +64,7 @@ jobs:
     name: Build (${{ inputs.lineage_branch }} | KernelSU)
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
 
     outputs:
       device_name: ${{ steps.meta.outputs.device_name }}
@@ -90,85 +89,164 @@ jobs:
       LTO_MODE: ${{ inputs.lto_mode }}
       ENABLE_O3: ${{ inputs.enable_o3 }}
       USE_CCACHE: "1"
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: "2G"
-      THINLTO_CACHE_DIR: ${{ github.workspace }}/.thinlto-cache
+      CCACHE_MAXSIZE: "4G"
+      CACHE_TAG: "build-cache"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Free disk space on runner
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          echo "Runner CPU cores: $(nproc) | RAM: $(free -h | awk '/^Mem:/ {print $2}')"
-          df -h /
-
-      - name: Configure ZRAM + NVMe swap for Full LTO
-        if: ${{ inputs.lto_mode == 'full' }}
+      - name: Prepare fast NVMe workspace, ZRAM & build dependencies
         run: |
           set -euo pipefail
-          sudo swapoff -a || true
-          sudo rm -f /swapfile /mnt/swapfile || true
 
-          if sudo modprobe zram num_devices=1 2>/dev/null || [ -d /sys/block/zram0 ]; then
-            echo 1 | sudo tee /sys/block/zram0/reset >/dev/null 2>&1 || true
-            for alg in zstd lz4; do
-              if grep -q "$alg" /sys/block/zram0/comp_algorithm 2>/dev/null; then
-                echo "$alg" | sudo tee /sys/block/zram0/comp_algorithm >/dev/null
-                break
+          # 1. Pick fastest storage: prefer ephemeral /mnt NVMe (>=40G free) to skip slow 80s root cleanup
+          MNT_AVAIL_GB="$(df -BG --output=avail /mnt 2>/dev/null | tail -n 1 | tr -dc '0-9' || echo 0)"
+          if [ "${MNT_AVAIL_GB:-0}" -ge 40 ]; then
+            BASE_FAST="/mnt/kbuild"
+            sudo mkdir -p "$BASE_FAST"
+            sudo chown "$(id -u):$(id -g)" "$BASE_FAST"
+            SWAP_BASE="/mnt"
+            NEED_CLEANUP=0
+            echo "[env] Using fast ephemeral NVMe at $BASE_FAST (${MNT_AVAIL_GB}G free) — skipping root cleanup."
+          else
+            BASE_FAST="${GITHUB_WORKSPACE}"
+            SWAP_BASE="/"
+            NEED_CLEANUP=1
+            echo "[env] Using workspace at $BASE_FAST (running root cleanup in background)..."
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL &
+            CLEAN_PID=$!
+          fi
+
+          WORK_DIR="${BASE_FAST}/work"
+          CCACHE_DIR="${BASE_FAST}/.ccache"
+          THINLTO_CACHE_DIR="${BASE_FAST}/.thinlto-cache"
+          mkdir -p "$WORK_DIR" "$CCACHE_DIR" "$THINLTO_CACHE_DIR"
+          {
+            echo "WORK_DIR=${WORK_DIR}"
+            echo "CCACHE_DIR=${CCACHE_DIR}"
+            echo "THINLTO_CACHE_DIR=${THINLTO_CACHE_DIR}"
+          } >> "$GITHUB_ENV"
+
+          # 2. Configure optimal ZRAM in ALL LTO modes (zstd 24G for Full LTO, lz4 16G for Thin/None)
+          (
+            sudo swapoff -a || true
+            sudo rm -f /swapfile /mnt/swapfile || true
+
+            if sudo modprobe zram num_devices=1 2>/dev/null || [ -d /sys/block/zram0 ]; then
+              echo 1 | sudo tee /sys/block/zram0/reset >/dev/null 2>&1 || true
+              if [ "$LTO_MODE" = "full" ]; then
+                ALGS="zstd lz4"
+                ZRAM_SIZE="24G"
+              else
+                ALGS="lz4 zstd"
+                ZRAM_SIZE="16G"
               fi
-            done
-            echo "24G" | sudo tee /sys/block/zram0/disksize >/dev/null
-            sudo mkswap /dev/zram0 >/dev/null
-            sudo swapon -p 100 /dev/zram0
-          fi
+              for alg in $ALGS; do
+                if grep -q "$alg" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+                  echo "$alg" | sudo tee /sys/block/zram0/comp_algorithm >/dev/null
+                  break
+                fi
+              done
+              echo "$ZRAM_SIZE" | sudo tee /sys/block/zram0/disksize >/dev/null
+              sudo mkswap /dev/zram0 >/dev/null
+              sudo swapon -p 100 /dev/zram0
+            fi
 
-          AVAIL_GB="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
-          if   [ "$AVAIL_GB" -ge 65 ]; then SWAP_GB=32
-          elif [ "$AVAIL_GB" -ge 45 ]; then SWAP_GB=20
-          elif [ "$AVAIL_GB" -ge 30 ]; then SWAP_GB=16
-          else SWAP_GB=8
-          fi
-          sudo fallocate -l "${SWAP_GB}G" /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count="$((SWAP_GB * 1024))" status=none
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile >/dev/null
-          sudo swapon -p 10 /swapfile
-          sudo sysctl -w vm.swappiness=100 vm.page-cluster=0 vm.vfs_cache_pressure=200 >/dev/null
-          free -h && swapon --show
+            if [ "$LTO_MODE" = "full" ]; then
+              AVAIL_GB="$(df -BG --output=avail "$SWAP_BASE" | tail -n 1 | tr -dc '0-9')"
+              if   [ "$AVAIL_GB" -ge 55 ]; then SWAP_GB=24
+              elif [ "$AVAIL_GB" -ge 35 ]; then SWAP_GB=16
+              else SWAP_GB=8
+              fi
+              SWAP_FILE="${SWAP_BASE%/}/swapfile"
+              sudo fallocate -l "${SWAP_GB}G" "$SWAP_FILE" || sudo dd if=/dev/zero of="$SWAP_FILE" bs=1M count="$((SWAP_GB * 1024))" status=none
+              sudo chmod 600 "$SWAP_FILE"
+              sudo mkswap "$SWAP_FILE" >/dev/null
+              sudo swapon -p 10 "$SWAP_FILE"
+            fi
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+            sudo sysctl -w \
+              vm.swappiness=100 \
+              vm.page-cluster=0 \
+              vm.vfs_cache_pressure=50 \
+              vm.dirty_ratio=40 \
+              vm.dirty_background_ratio=10 >/dev/null
+          ) &
+          ZRAM_PID=$!
+
+          # 3. Install build dependencies concurrently with ZRAM/cleanup
+          sudo apt-get update -qq -o Acquire::Languages=none
+          sudo apt-get install -y -qq --no-install-recommends \
             bc bison build-essential ccache cpio curl dwarves flex git \
             libelf-dev libssl-dev lz4 python3 tar unzip xz-utils zip zstd
+
+          wait "$ZRAM_PID"
+          [ "$NEED_CLEANUP" -eq 1 ] && wait "$CLEAN_PID"
+
+          echo "Runner CPU cores: $(nproc) | RAM: $(free -h | awk '/^Mem:/ {print $2}')"
           pahole --version
+          swapon --show
+          df -h "$WORK_DIR"
 
-      - name: Restore AOSP Clang toolchain cache
-        uses: actions/cache@v5
-        with:
-          path: work/toolchain
-          key: aosp-clang-${{ hashFiles('scripts/setup_toolchain.sh') }}
+      - name: Restore rolling caches from GitHub Release (parallel zstd)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TC_HASH="$(sha256sum scripts/setup_toolchain.sh | cut -c1-12)"
+          TC_ASSET="aosp-clang-${TC_HASH}.tar.zst"
+          CC_ASSET="ccache-${LINEAGE_BRANCH}-${LTO_MODE}-o3_${ENABLE_O3}.tar.zst"
+          TL_ASSET="thinlto-${LINEAGE_BRANCH}-o3_${ENABLE_O3}.tar.zst"
 
-      - name: Restore ccache
-        uses: actions/cache@v5
-        with:
-          path: .ccache
-          key: ccache-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-${{ inputs.enable_o3 }}-${{ hashFiles('device.conf', 'config/*.conf', 'scripts/setup_toolchain.sh') }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-${{ inputs.enable_o3 }}-${{ hashFiles('device.conf', 'config/*.conf', 'scripts/setup_toolchain.sh') }}-
-            ccache-${{ inputs.lineage_branch }}-${{ inputs.lto_mode }}-
+          {
+            echo "TC_ASSET=${TC_ASSET}"
+            echo "CC_ASSET=${CC_ASSET}"
+            echo "TL_ASSET=${TL_ASSET}"
+          } >> "$GITHUB_ENV"
 
-      - name: Restore ThinLTO cache
-        if: ${{ inputs.lto_mode == 'thin' }}
-        uses: actions/cache@v5
-        with:
-          path: .thinlto-cache
-          key: thinlto-${{ inputs.lineage_branch }}-${{ inputs.enable_o3 }}-${{ hashFiles('device.conf', 'config/*.conf', 'scripts/setup_toolchain.sh') }}-${{ github.run_id }}
-          restore-keys: |
-            thinlto-${{ inputs.lineage_branch }}-${{ inputs.enable_o3 }}-${{ hashFiles('device.conf', 'config/*.conf', 'scripts/setup_toolchain.sh') }}-
-            thinlto-${{ inputs.lineage_branch }}-
+          if ! gh release view "$CACHE_TAG" >/dev/null 2>&1; then
+            echo "[cache] Rolling release '$CACHE_TAG' not created yet (first run)."
+            echo "TC_CACHED=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          TMP_DL="${WORK_DIR}/.cache-dl"
+          mkdir -p "$TMP_DL" "$WORK_DIR/toolchain"
+
+          restore_asset() {
+            local asset="$1"
+            local dest="$2"
+            if gh release download "$CACHE_TAG" -p "$asset" -D "$TMP_DL" >/dev/null 2>&1 && [ -s "$TMP_DL/$asset" ]; then
+              tar -I "zstd -d -T0" -xf "$TMP_DL/$asset" -C "$dest"
+              rm -f "$TMP_DL/$asset"
+              echo "[cache] Restored $asset"
+              return 0
+            fi
+            return 1
+          }
+
+          PIDS=()
+          (
+            if restore_asset "$TC_ASSET" "$WORK_DIR/toolchain"; then
+              echo "TC_CACHED=1" > "$TMP_DL/tc.flag"
+            else
+              echo "TC_CACHED=0" > "$TMP_DL/tc.flag"
+            fi
+          ) & PIDS+=($!)
+
+          ( restore_asset "$CC_ASSET" "$CCACHE_DIR" || echo "[cache] No prior $CC_ASSET (cold ccache)" ) & PIDS+=($!)
+
+          if [ "$LTO_MODE" = "thin" ]; then
+            ( restore_asset "$TL_ASSET" "$THINLTO_CACHE_DIR" || echo "[cache] No prior $TL_ASSET (cold ThinLTO)" ) & PIDS+=($!)
+          fi
+
+          for pid in "${PIDS[@]}"; do
+            wait "$pid"
+          done
+
+          cat "$TMP_DL/tc.flag" >> "$GITHUB_ENV"
+          rm -rf "$TMP_DL"
 
       - name: Show selected build configuration
         run: |
@@ -179,6 +257,7 @@ jobs:
           echo "Droidspaces:    config/droidspaces.conf + ${KABI_PATCH}"
           echo "Extras:         config/extras.conf | NTSync: ${ENABLE_NTSYNC}"
           echo "LTO mode:       ${LTO_MODE} | -O3: ${ENABLE_O3}"
+          echo "Workspace:      ${WORK_DIR}"
 
       - name: Build kernel Image
         run: |
@@ -191,10 +270,70 @@ jobs:
       - name: Package reproducible AnyKernel3 zip & build metadata
         run: ./scripts/pack_anykernel.sh
 
+      - name: Save rolling caches to GitHub Release (parallel zstd)
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$CACHE_TAG" >/dev/null 2>&1; then
+            gh release create "$CACHE_TAG" \
+              --prerelease \
+              --title "Build Cache (Auto-managed)" \
+              --notes "Rolling zstd build caches (AOSP Clang, ccache, ThinLTO). Safe to delete via Cleanup Build Caches workflow."
+          fi
+
+          TMP_UP="${WORK_DIR}/.cache-up"
+          mkdir -p "$TMP_UP"
+          PIDS=()
+
+          if [ "${TC_CACHED:-0}" != "1" ] && [ -x "$WORK_DIR/toolchain/bin/clang" ]; then
+            (
+              echo "[cache] Packing $TC_ASSET..."
+              tar -I "zstd -T0 -3" -cf "$TMP_UP/$TC_ASSET" -C "$WORK_DIR/toolchain" .
+            ) & PIDS+=($!)
+          fi
+
+          if [ -d "$CCACHE_DIR" ] && [ -n "$(ls -A "$CCACHE_DIR" 2>/dev/null)" ]; then
+            (
+              echo "[cache] Packing $CC_ASSET..."
+              tar -I "zstd -T0 -3" -cf "$TMP_UP/$CC_ASSET" -C "$CCACHE_DIR" .
+            ) & PIDS+=($!)
+          fi
+
+          if [ "$LTO_MODE" = "thin" ] && [ -d "$THINLTO_CACHE_DIR" ] && [ -n "$(ls -A "$THINLTO_CACHE_DIR" 2>/dev/null)" ]; then
+            (
+              echo "[cache] Packing $TL_ASSET..."
+              tar -I "zstd -T0 -3" -cf "$TMP_UP/$TL_ASSET" -C "$THINLTO_CACHE_DIR" .
+            ) & PIDS+=($!)
+          fi
+
+          for pid in "${PIDS[@]}"; do
+            wait "$pid"
+          done
+
+          UPLOAD_FILES=()
+          for f in "$TMP_UP"/*.tar.zst; do
+            [ -f "$f" ] || continue
+            size_mb=$(( $(stat -c%s "$f") / 1048576 ))
+            if [ "$size_mb" -ge 1950 ]; then
+              echo "[cache] WARN: $(basename "$f") is ${size_mb}MB (>=1950MB GitHub limit), skipping upload."
+            else
+              echo "[cache] Ready: $(basename "$f") (${size_mb}MB)"
+              UPLOAD_FILES+=("$f")
+            fi
+          done
+
+          if [ "${#UPLOAD_FILES[@]}" -gt 0 ]; then
+            gh release upload "$CACHE_TAG" "${UPLOAD_FILES[@]}" --clobber
+            echo "[cache] Updated rolling release '$CACHE_TAG'."
+          fi
+          rm -rf "$TMP_UP"
+
       - name: Export build metadata
         id: meta
         run: |
-          source work/build_meta.env
+          source "${WORK_DIR}/build_meta.env"
           {
             echo "device_name=${DEVICE_NAME}"
             echo "device_codename=${DEVICE_CODENAME}"
@@ -227,16 +366,16 @@ jobs:
             echo "- **ZIP SHA256:** \`${{ steps.meta.outputs.sha256 || 'n/a' }}\`"
             echo "- **Image SHA256:** \`${{ steps.meta.outputs.image_sha256 || 'n/a' }}\`"
             echo ""
-            if [ -f work/kmi_report.md ]; then
+            if [ -f "${WORK_DIR}/kmi_report.md" ]; then
               echo "### KMI, Vermagic & BTF Verification"
               echo ""
-              cat work/kmi_report.md
+              cat "${WORK_DIR}/kmi_report.md"
               echo ""
             fi
-            if [ -f work/config_summary.md ]; then
+            if [ -f "${WORK_DIR}/config_summary.md" ]; then
               echo "### Verified Kernel Config Flags"
               echo ""
-              cat work/config_summary.md
+              cat "${WORK_DIR}/config_summary.md"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
