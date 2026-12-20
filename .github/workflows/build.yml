@@ -13,11 +13,6 @@ on:
         type: string
         required: false
         default: ""
-      modules_ref:
-        description: "Optional modules commit SHA or tag (empty = branch HEAD)"
-        type: string
-        required: false
-        default: ""
       ksu_ref:
         description: "Official tiann/KernelSU branch or tag (default: main)"
         type: string
@@ -86,7 +81,6 @@ jobs:
     env:
       LINEAGE_BRANCH: ${{ inputs.lineage_branch }}
       KERNEL_REF: ${{ inputs.kernel_ref }}
-      MODULES_REF: ${{ inputs.modules_ref }}
       KSU_REF: ${{ inputs.ksu_ref }}
       KABI_PATCH: ${{ inputs.kabi_patch }}
       ENABLE_NTSYNC: ${{ inputs.enable_ntsync }}
@@ -94,7 +88,7 @@ jobs:
       ENABLE_O3: ${{ inputs.enable_o3 }}
       USE_CCACHE: "1"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: "4G"
+      CCACHE_MAXSIZE: "2G"
       THINLTO_CACHE_DIR: ${{ github.workspace }}/.thinlto-cache
 
     steps:
@@ -188,7 +182,7 @@ jobs:
       - name: Show selected build configuration
         run: |
           echo "Device:         OnePlus Pad 2 (caihong / sm8650 oplus)"
-          echo "LineageOS:      ${LINEAGE_BRANCH} (kernel: ${KERNEL_REF:-HEAD}, modules: ${MODULES_REF:-HEAD})"
+          echo "LineageOS:      ${LINEAGE_BRANCH} (kernel: ${KERNEL_REF:-HEAD})"
           echo "KernelSU:       Official tiann/KernelSU (ref: ${KSU_REF})"
           echo "Droidspaces:    All GKI 6.1 ABI-safe options + ${KABI_PATCH}"
           echo "NTSync:         ${ENABLE_NTSYNC} (root-only /dev/ntsync)"

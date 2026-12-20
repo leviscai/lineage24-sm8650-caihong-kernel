@@ -100,8 +100,8 @@ if symvers_path:
     else:
         rows.append(("MODVERSIONS CRCs", "✅ all non-zero"))
 else:
-    warnings.append("Neither Module.symvers nor vmlinux.symvers found (Image-only build without modpost symvers)")
-    rows.append(("Exported symbols", "⚠️ symvers file not generated"))
+    failures.append("Neither Module.symvers nor vmlinux.symvers found; cannot verify GKI kABI CRCs")
+    rows.append(("Exported symbols", "❌ symvers file missing"))
 
 # 3. Exact GKI kABI CRC comparison against android/abi_gki_aarch64.stg (fail-fast on ANY CRC drift!)
 stg_path = os.path.join(kernel_dir, "android", "abi_gki_aarch64.stg")
@@ -151,8 +151,10 @@ if os.path.isfile(stg_path) and exported:
             rows.append(("GKI STG exact CRC match", f"❌ `{len(crc_mismatches)}/{stg_checked}` CRC mismatches (kABI BROKEN!)"))
     else:
         rows.append(("GKI STG exact CRC match", "ℹ️ skipped (no overlapping STG symbols)"))
-else:
+elif not os.path.isfile(stg_path):
     rows.append(("GKI STG exact CRC match", "ℹ️ skipped (abi_gki_aarch64.stg not found)"))
+else:
+    rows.append(("GKI STG exact CRC match", "❌ skipped (no exported symvers)"))
 
 # 4. Check GKI KMI symbol list coverage if present in kernel tree
 kmi_lists = sorted(

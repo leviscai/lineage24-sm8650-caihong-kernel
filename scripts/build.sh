@@ -18,7 +18,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Configurable environment variables (LineageOS 24+ / Official KernelSU defaults)
 LINEAGE_BRANCH="${LINEAGE_BRANCH:-lineage-24.0}"
 KERNEL_REF="${KERNEL_REF:-}"
-MODULES_REF="${MODULES_REF:-}"
 KSU_REF="${KSU_REF:-main}"
 KABI_PATCH="${KABI_PATCH:-001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch}"
 ENABLE_NTSYNC="${ENABLE_NTSYNC:-1}"
@@ -30,7 +29,6 @@ WORK_DIR="${WORK_DIR:-$REPO_ROOT/work}"
 TOOLCHAIN_DIR="${TOOLCHAIN_DIR:-$WORK_DIR/toolchain}"
 THINLTO_CACHE_DIR="${THINLTO_CACHE_DIR:-$REPO_ROOT/.thinlto-cache}"
 KERNEL_DIR="$WORK_DIR/sm8650"
-MODULES_DIR="$WORK_DIR/sm8650-modules"
 OUT_DIR="$KERNEL_DIR/out"
 
 KERNEL_REPO="https://github.com/LineageOS/android_kernel_oneplus_sm8650.git"
@@ -66,19 +64,12 @@ clone_or_update() {
   fi
 }
 
-echo "[source] Cloning kernel and modules repositories in parallel..."
-clone_or_update "$KERNEL_REPO" "$KERNEL_DIR" "$LINEAGE_BRANCH" "$KERNEL_REF" &
-PID_KERNEL=$!
-clone_or_update "$MODULES_REPO" "$MODULES_DIR" "$LINEAGE_BRANCH" "$MODULES_REF" &
-PID_MODULES=$!
-
-wait "$PID_KERNEL"
-wait "$PID_MODULES"
-
+clone_or_update "$KERNEL_REPO" "$KERNEL_DIR" "$LINEAGE_BRANCH" "$KERNEL_REF"
 KERNEL_COMMIT="$(git -C "$KERNEL_DIR" rev-parse HEAD)"
-MODULES_COMMIT="$(git -C "$MODULES_DIR" rev-parse HEAD)"
+MODULES_COMMIT="$(git ls-remote "$MODULES_REPO" "refs/heads/$LINEAGE_BRANCH" 2>/dev/null | awk '{print $1}' | head -n 1 || echo 'unknown')"
+[ -z "$MODULES_COMMIT" ] && MODULES_COMMIT="unknown"
 echo "[source] Kernel commit:  $KERNEL_COMMIT"
-echo "[source] Modules commit: $MODULES_COMMIT"
+echo "[source] Modules HEAD:   $MODULES_COMMIT (reference only; prebuilt vendor_dlkm untouched)"
 
 # Deterministic build environment (UTC locale, reproducible timestamps & archives)
 export LC_ALL=C
@@ -167,10 +158,9 @@ fi
 # 8. Compiler optimization flags, ccache & ThinLTO cache wrapper
 if [ "$ENABLE_O3" = "1" ] || [ "$ENABLE_O3" = "true" ]; then
   echo "[build] Compiler optimization: -O3 (via KCFLAGS)"
-  export KCFLAGS="-O3 -w"
+  export KCFLAGS="-O3"
 else
   echo "[build] Compiler optimization: stock -O2"
-  export KCFLAGS="-w"
 fi
 
 if [ "$USE_CCACHE" = "1" ] && command -v ccache >/dev/null 2>&1; then
@@ -195,7 +185,7 @@ for arg in "\$@"; do
 done
 exec "${TOOLCHAIN_DIR}/bin/ld.lld" "\$@" \\
   --thinlto-cache-dir="${THINLTO_CACHE_DIR}" \\
-  --thinlto-cache-policy="cache_size_bytes=2g:prune_after=168h" \\
+  --thinlto-cache-policy="cache_size_bytes=1g:prune_after=168h" \\
   --thinlto-jobs="\$(nproc)"
 EOF
   chmod +x "$LD_WRAPPER"
@@ -337,7 +327,7 @@ fi
 # 10. Compile kernel Image
 JOBS="$(nproc)"
 echo "[build] Compiling Image using $JOBS threads..."
-make "${MAKE_ARGS[@]}" -j"$JOBS" Image
+make "${MAKE_ARGS[@]}" -j"$JOBS" Image vmlinux.symvers
 
 CCACHE_SUMMARY="disabled"
 if [ "$USE_CCACHE" = "1" ] && command -v ccache >/dev/null 2>&1; then

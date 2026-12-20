@@ -44,7 +44,7 @@ Every option exists in mainline Linux 6.1, preserves 100% GKI 6.1 kABI parity, a
 - **Least-Privilege Workflow:** Compilation runs in a read-only job (`permissions: contents: read`); release publishing runs in a separate `release` job with `contents: write`.
 - **Exact GKI STG CRC Gate (`scripts/verify_kmi.sh`):** Parses `android/abi_gki_aarch64.stg` and verifies every compiled `vmlinux.symvers` symbol CRC bit-for-bit against stock GKI 6.1 — failing immediately before packaging if even a single symbol drifts. Also verifies the embedded `Image` banner/`vermagic`, `vmlinux` `.BTF` section, and `System.map`.
 - **Config Audit & Reproducibility:** Captures stock `config.base`, publishes `config.diff`, audits for `=m` fallbacks and `=m → =y` promotions, uses `SOURCE_DATE_EPOCH`/`KBUILD_BUILD_VERSION=1`/`ZERO_AR_DATE=1`, packs sorted `zip -9 -X` AnyKernel3 archives, and writes separate `Image`/`.zip` SHA-256 checksums to `build-info.json` and `SHA256SUMS`.
-- **Fast Builds:** Parallel kernel/modules cloning with optional commit pinning, AOSP Clang cache, config-hashed `ccache` + `ld.lld` ThinLTO cache, and automatic 24 GB `zstd` ZRAM + NVMe swapfile when `lto_mode=full` is selected.
+- **Fast Builds:** Shallow kernel cloning with optional commit pinning (`kernel_ref`, `ksu_ref`), AOSP Clang cache, config-hashed `ccache` + `ld.lld` ThinLTO cache, and automatic 24 GB `zstd` ZRAM + NVMe swapfile when `lto_mode=full` is selected.
 - **Maintenance Workflows:** Weekly/manual **Check Upstream Updates** and 1-click **Cleanup Build Caches**.
 
 ---
@@ -88,7 +88,6 @@ AnyKernel3 only updates the GKI `Image` inside `boot` and never touches `vendor_
 | --- | --- | --- |
 | `lineage_branch` | `lineage-24.0` | LineageOS 24+ kernel/modules branch |
 | `kernel_ref` | *(empty)* | Optional kernel commit SHA or tag (empty = branch `HEAD`) |
-| `modules_ref` | *(empty)* | Optional modules commit SHA or tag (empty = branch `HEAD`) |
 | `ksu_ref` | `main` | Official `tiann/KernelSU` branch or tag |
 | `kabi_patch` | `..._6_7_8.patch` | Droidspaces GKI 6.1 kABI slot (`_6_7_8`, `_1_2_3`, `_3_4_5`) |
 | `enable_ntsync` | `true` | Include root-only `/dev/ntsync` backport |
@@ -115,7 +114,7 @@ AnyKernel3 only updates the GKI `Image` inside `boot` and never touches `vendor_
 │   ├── 99-caihong-tune.sh      # Optional KernelSU service.d boot tuning script
 │   ├── apply_droidspaces.sh    # Applies kABI padding patch & droidspaces.conf
 │   ├── apply_extras.sh         # Applies extras.conf & optional NTSync patches
-│   ├── build.sh                # Parallel clone, diffconfig audit, deterministic ccache & build
+│   ├── build.sh                # Shallow clone, diffconfig audit, deterministic ccache & build
 │   ├── check_device.sh         # Post-flash on-device kernel, kCFI & module verification script
 │   ├── pack_anykernel.sh       # Packages reproducible AnyKernel3 zip, config.diff & SHA256SUMS
 │   ├── setup_ksu.sh            # Integrates official tiann/KernelSU

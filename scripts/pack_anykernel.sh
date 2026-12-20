@@ -14,8 +14,10 @@ WORK_DIR="${WORK_DIR:-$REPO_ROOT/work}"
 DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist}"
 
 if [ -f "$WORK_DIR/build_meta.env" ]; then
+  set -a
   # shellcheck disable=SC1091
   source "$WORK_DIR/build_meta.env"
+  set +a
 fi
 
 IMAGE_PATH="${IMAGE_PATH:?IMAGE_PATH is not set. Run scripts/build.sh first.}"
@@ -68,6 +70,7 @@ if [ -f "$WORK_DIR/config.diff" ]; then
   DIFF_FILES+=("config.diff")
 fi
 
+export ZIP_NAME ZIP_SHA256 IMAGE_SHA256 DIFF_SHA256 BUILT_AT_UTC RUN_URL EPOCH LINEAGE_BRANCH KERNEL_RELEASE
 ZIP_SHA256="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
 IMAGE_SHA256="$(sha256sum "$IMAGE_PATH" | awk '{print $1}')"
 DIFF_SHA256=""
@@ -80,46 +83,48 @@ if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "$
   RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 fi
 
-# Generate structured build-info.json
-python3 - "$DIST_DIR/build-info.json" <<PYEOF
+# Generate structured build-info.json safely via quoted heredoc + os.environ
+python3 - "$DIST_DIR/build-info.json" <<'PYEOF'
 import json
 import os
 import sys
 
+env = os.environ.get
 info = {
     "device": "OnePlus Pad 2",
     "codename": "caihong",
     "soc": "sm8650",
-    "lineage_branch": os.environ.get("LINEAGE_BRANCH", "${LINEAGE_BRANCH}"),
-    "kernel_release": "${KERNEL_RELEASE}",
-    "kernel_banner": "${KERNEL_BANNER:-}",
+    "lineage_branch": env("LINEAGE_BRANCH", "lineage-24.0"),
+    "kernel_release": env("KERNEL_RELEASE", "unknown"),
+    "kernel_banner": env("KERNEL_BANNER", ""),
     "commits": {
-        "kernel": "${KERNEL_COMMIT:-unknown}",
-        "modules": "${MODULES_COMMIT:-unknown}",
-        "kernelsu": "${KSU_COMMIT:-unknown}",
+        "kernel": env("KERNEL_COMMIT", "unknown"),
+        "modules": env("MODULES_COMMIT", "unknown"),
+        "kernelsu": env("KSU_COMMIT", "unknown"),
     },
     "build": {
-        "clang_version": "${CLANG_VERSION:-unknown}",
-        "lto_mode": "${LTO_MODE:-thin}",
-        "enable_o3": "${ENABLE_O3:-false}",
-        "enable_ntsync": "${ENABLE_NTSYNC:-true}",
-        "kabi_patch": "${KABI_PATCH:-unknown}",
-        "source_date_epoch": int("${EPOCH}"),
-        "elapsed": "${BUILD_ELAPSED:-n/a}",
-        "built_at_utc": "${BUILT_AT_UTC}",
-        "workflow_run_url": "${RUN_URL}",
+        "clang_version": env("CLANG_VERSION", "unknown"),
+        "lto_mode": env("LTO_MODE", "thin"),
+        "enable_o3": env("ENABLE_O3", "false"),
+        "enable_ntsync": env("ENABLE_NTSYNC", "true"),
+        "kabi_patch": env("KABI_PATCH", "unknown"),
+        "source_date_epoch": int(env("EPOCH", "0")),
+        "elapsed": env("BUILD_ELAPSED", "n/a"),
+        "built_at_utc": env("BUILT_AT_UTC", ""),
+        "workflow_run_url": env("RUN_URL", ""),
     },
     "kmi_check": {
-        "status": "${KMI_CHECK_STATUS:-not_run}",
-        "exported_symbols": int("${KMI_EXPORTED_SYMBOLS:-0}"),
-        "vermagic_clean": "${KMI_VERMAGIC_CLEAN:-true}" == "true",
-        "btf_present": "${KMI_BTF_PRESENT:-false}" == "true",
+        "status": env("KMI_CHECK_STATUS", "not_run"),
+        "exported_symbols": int(env("KMI_EXPORTED_SYMBOLS", "0")),
+        "crc_mismatches": int(env("KMI_CRC_MISMATCHES", "0")),
+        "vermagic_clean": env("KMI_VERMAGIC_CLEAN", "true") == "true",
+        "btf_present": env("KMI_BTF_PRESENT", "false") == "true",
     },
     "artifacts": {
-        "zip_name": "${ZIP_NAME}",
-        "zip_sha256": "${ZIP_SHA256}",
-        "image_sha256": "${IMAGE_SHA256}",
-        "config_diff_sha256": "${DIFF_SHA256}",
+        "zip_name": env("ZIP_NAME", ""),
+        "zip_sha256": env("ZIP_SHA256", ""),
+        "image_sha256": env("IMAGE_SHA256", ""),
+        "config_diff_sha256": env("DIFF_SHA256", ""),
     },
 }
 

@@ -24,7 +24,7 @@ set_defconfig_opt() {
 pushd "$KERNEL_DIR" >/dev/null
 
 echo "[ksu] Integrating official tiann/KernelSU (ref: $KSU_REF)..."
-curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s "$KSU_REF"
+curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/${KSU_REF}/kernel/setup.sh" | bash -s "$KSU_REF"
 
 # Remove GKI protected exports so Wi-Fi/BT/vendor modules load cleanly on GKI 6.1
 if ls android/abi_gki_protected_exports_* >/dev/null 2>&1; then

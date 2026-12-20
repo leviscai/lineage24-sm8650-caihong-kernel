@@ -3,6 +3,7 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
 
 for d in /sys/block/sd*; do
   [ -w "$d/queue/scheduler" ] || continue
+  [ "$(cat "$d/removable" 2>/dev/null)" = "1" ] && continue
   grep -q kyber "$d/queue/scheduler" && echo kyber > "$d/queue/scheduler"
   [ -w "$d/queue/iosched/read_lat_nsec" ] && echo 1000000 > "$d/queue/iosched/read_lat_nsec"
   [ -w "$d/queue/iosched/write_lat_nsec" ] && echo 5000000 > "$d/queue/iosched/write_lat_nsec"
@@ -14,12 +15,13 @@ if [ -w /sys/block/zram0/comp_algorithm ] && grep -q zstd /sys/block/zram0/comp_
   if ! grep -q '\[zstd\]' /sys/block/zram0/comp_algorithm; then
     ZSIZE="$(cat /sys/block/zram0/disksize 2>/dev/null)"
     [ -z "$ZSIZE" ] || [ "$ZSIZE" = "0" ] && ZSIZE=6442450944
-    swapoff /dev/block/zram0 2>/dev/null
-    echo 1 > /sys/block/zram0/reset
-    echo zstd > /sys/block/zram0/comp_algorithm
-    echo "$ZSIZE" > /sys/block/zram0/disksize
-    mkswap /dev/block/zram0 >/dev/null 2>&1
-    swapon /dev/block/zram0 >/dev/null 2>&1
+    if swapoff /dev/block/zram0 2>/dev/null; then
+      echo 1 > /sys/block/zram0/reset
+      echo zstd > /sys/block/zram0/comp_algorithm
+      echo "$ZSIZE" > /sys/block/zram0/disksize
+      mkswap /dev/block/zram0 >/dev/null 2>&1
+      swapon /dev/block/zram0 >/dev/null 2>&1
+    fi
   fi
 fi
 
