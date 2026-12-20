@@ -9,6 +9,8 @@ while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
   sleep 2
   WAIT_SECS=$((WAIT_SECS + 2))
 done
+# Let vendor post_boot scripts finish after boot_completed=1 so they don't overwrite read_ahead_kb / THP
+sleep 15
 
 # UFS I/O scheduler (kyber) for non-removable SCSI disks
 for d in /sys/block/sd*; do
