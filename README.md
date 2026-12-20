@@ -34,11 +34,11 @@ Designed to deliver **official KernelSU**, **full kABI-safe Droidspaces containe
 
 ### Audited Mainline Linux 6.1 Extras (`config/extras.conf`)
 Every option in `extras.conf` exists in mainline Linux 6.1 and is audited to preserve GKI 6.1 kABI compatibility:
-- **Networking:** `TCP BBR` + `FQ` default qdisc, `FQ_CODEL`, `CAKE`, `PIE`, `TCP Westwood`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`.
-- **Storage & I/O:** `USB_UAS` (UASP for high-speed external USB-C drives), `Kyber` and `BFQ` I/O schedulers (runtime-selectable).
-- **Filesystems:** `NTFS3` (with LZX/XPRESS), `Btrfs`, `exFAT`, `SquashFS` (LZ4 + ZSTD), `ISO9660` (`Joliet` + `ZISOFS`), `UDF`, `CIFS` (SMB3), `NFSv4`.
+- **Networking:** `TCP BBR` + `FQ` default qdisc, `FQ_CODEL`, `CAKE`, `PIE`, `TCP Westwood`, `TTL`/`HL` targets, built-in `WireGuard`, `VXLAN`, and full `nftables` (`NF_TABLES` + `NFT_NAT`/`MASQ`/`COMPAT`).
+- **Storage & I/O:** `USB_UAS` (UASP for high-speed external USB-C drives), `Kyber` and `BFQ` I/O schedulers (runtime-selectable), `NBD` (Network Block Device).
+- **Filesystems:** `NTFS3` (with LZX/XPRESS), `Btrfs`, `XFS`, `exFAT`, `SquashFS` (LZ4 + ZSTD), `ISO9660` (`Joliet` + `ZISOFS`), `UDF`, `CIFS` (SMB3), `NFSv4`.
 - **Memory Management:** `MGLRU` (`CONFIG_LRU_GEN_ENABLED`), `THP` (`madvise`), and `DAMON` (`DAMON_PADDR` + `DAMON_RECLAIM`).
-- **Input & Peripherals:** `UHID`, `INPUT_UINPUT` (for Sunshine/Moonlight and virtual input), USB-Ethernet (`r8152`, `ax88179_178a`, `cdc_ether`, `rndis_host`), USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `cdc_acm`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo).
+- **Input & Peripherals:** `UHID`, `INPUT_UINPUT` (for Sunshine/Moonlight and virtual input), USB-Ethernet (`r8152`, `ax88179_178a`, `cdc_ether`, `rndis_host`), USB-Serial/UART (`cp210x`, `ch341`, `ftdi_sio`, `pl2303`, `cdc_acm`), Logitech Unifying/Bolt (`HID_LOGITECH_HIDPP`), and Gamepads (Xbox `xpad`/`xpad_ff`, Sony/DualSense, Microsoft, Nintendo).
 
 ### Fast, Reproducible CI Pipeline
 - **Parallel Cloning & Pinning:** Clones kernel and modules trees in parallel with optional commit SHA/tag pinning (`kernel_ref`, `modules_ref`, `ksu_ref`).
