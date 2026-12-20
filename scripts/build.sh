@@ -365,7 +365,7 @@ PYEOF
 )"
   if [ -n "$EXPECTED_SKB_CRC" ]; then
     log "Running 10s genksyms kABI CRC canary on net/core/skbuff.i (expect __alloc_skb=$EXPECTED_SKB_CRC)..."
-    make "${MAKE_ARGS[@]}" -j"$JOBS" modules_prepare scripts/genksyms/genksyms
+    make "${MAKE_ARGS[@]}" -j"$JOBS" modules_prepare
     GOT_SKB_CRC="$(genksyms_skb_crc || true)"
     if [ -z "$GOT_SKB_CRC" ]; then
       warn "genksyms canary could not extract __crc___alloc_skb; skipping pre-build bisect (verify_kmi.sh will still enforce STG CRCs)."
